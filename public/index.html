@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ゼノ (XENO) オンライン</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">ゼノ <span>XENO オンライン</span></div>
+  <div id="roomInfo" class="room-info hidden">ルーム <b id="roomCode"></b> <span id="connState"></span></div>
+</header>
+
+<!-- 入室画面 -->
+<section id="screen-home" class="panel home">
+  <h1>ゼノ (XENO)</h1>
+  <p class="hint">身内だけで遊ぶ非公式ファン版です。公式ロゴ・アートは使っていません。<br>2〜4人 / 全18枚 / 手札1枚制。最後まで生き残るか、山札が尽きたときに一番大きい数字を持っていた人が勝ち。</p>
+  <label>名前 <input id="inpName" maxlength="16" placeholder="プレイヤー"></label>
+  <div class="row">
+    <button id="btnCreate" class="btn primary">ルームを作る</button>
+  </div>
+  <div class="row">
+    <input id="inpCode" maxlength="4" placeholder="ルームコード (4文字)" class="code-input">
+    <button id="btnJoin" class="btn">部屋に入る</button>
+  </div>
+  <p id="homeError" class="error"></p>
+  <details class="cards-help">
+    <summary>カード一覧 (数字 / 名前 / 効果)</summary>
+    <div id="cardList"></div>
+  </details>
+</section>
+
+<!-- ロビー -->
+<section id="screen-lobby" class="panel hidden">
+  <h2>ロビー — ルーム <span id="lobbyCode"></span></h2>
+  <p class="hint">このコードを一緒に遊ぶ人に教えてね。ホストがCPU席を足したり、名前を決めて開始できます。</p>
+  <div id="lobbyPlayers" class="lobby-players"></div>
+  <label>自分の名前 <input id="inpMyName" maxlength="16"> <button id="btnRename" class="btn small">変更</button></label>
+  <div class="row host-only">
+    <button id="btnAddCpu" class="btn">CPU席を追加</button>
+    <button id="btnStart" class="btn primary">ゲーム開始</button>
+  </div>
+  <p id="lobbyError" class="error"></p>
+</section>
+
+<!-- ゲーム画面: PCワイド3カラム -->
+<main id="screen-game" class="hidden">
+  <div class="pc-grid">
+    <aside class="pc-left panel">
+      <h3>プレイヤー</h3>
+      <div id="playersBar"></div>
+      <h3>場の情報</h3>
+      <div id="fieldInfo" class="field-info"></div>
+      <div id="revealArea"></div>
+    </aside>
+    <section class="pc-center panel">
+      <div id="statusBar" class="status-bar"></div>
+      <div id="spotlightArea" class="spotlight"></div>
+      <div id="actionArea" class="action-area"></div>
+      <h3>自分の手札</h3>
+      <div id="myHand" class="handrow"></div>
+    </section>
+    <aside class="pc-right panel">
+      <h3>プレイ履歴</h3>
+      <div id="historyList" class="history"></div>
+      <h3>対戦ログ</h3>
+      <div id="logBox" class="logbox"></div>
+    </aside>
+  </div>
+</main>
+
+<div id="overlayRoot"></div>
+<script src="app.js"></script>
+</body>
+</html>
