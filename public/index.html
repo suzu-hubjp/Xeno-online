@@ -41,7 +41,20 @@
     <button id="btnAddCpu" class="btn">CPU席を追加</button>
     <button id="btnStart" class="btn primary">ゲーム開始</button>
   </div>
+  <p id="lobbyNotice" class="notice hidden"></p>
   <p id="lobbyError" class="error"></p>
+  <div id="dissolveControls" class="danger-box hidden">
+    <h3>部屋を解散</h3>
+    <p class="hint">何かあって部屋を立て直したいときは、ホストがこの部屋を解散できます。解散すると全員トップページに戻り、このルームコードではもう入れなくなります。</p>
+    <button id="dissolveBtn" class="btn danger">部屋を解散する</button>
+    <div id="dissolveConfirm" class="hidden">
+      <p class="confirm-text">本当に解散しますか？全員トップページに戻ります。この操作は取り消せません。</p>
+      <div class="row">
+        <button id="dissolveYes" class="btn danger">解散する</button>
+        <button id="dissolveNo" class="btn">やめる</button>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- ゲーム画面: PCワイド3カラム -->
@@ -56,12 +69,16 @@
     </aside>
     <section class="pc-center panel">
       <div id="statusBar" class="status-bar"></div>
+      <div id="abortArea"></div>
+      <p id="gameError" class="error"></p>
       <div id="spotlightArea" class="spotlight"></div>
       <div id="actionArea" class="action-area"></div>
       <h3>自分の手札</h3>
       <div id="myHand" class="handrow"></div>
     </section>
     <aside class="pc-right panel">
+      <h3>カード効果一覧 <button id="btnEffectToggle" class="btn small" type="button">閉じる</button></h3>
+      <div id="effectList" class="effect-list"></div>
       <h3>プレイ履歴</h3>
       <div id="historyList" class="history"></div>
       <h3>対戦ログ</h3>
@@ -71,6 +88,7 @@
 </main>
 
 <div id="overlayRoot"></div>
+<script src="card-art.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -93,6 +93,15 @@ action: null,
 secret: null,
 needAck: false,
 yourHand: viewer? viewer.hand.map(c => ({ id: c.id, rank: c.rank})): [],
+notice: room.notice || null,
+abortVote: room.abortVote? {
+proposerId: room.abortVote.proposerId,
+proposerName: (room.players.find(p => p.id === room.abortVote.proposerId) || {}).name || '',
+voterIds: room.abortVote.voterIds.slice(),
+agreedIds: room.abortVote.voterIds.filter(id => room.abortVote.votes[id] === true),
+pendingIds: room.abortVote.voterIds.filter(id => room.abortVote.votes[id] === undefined),
+}: null,
+abortCooldownSec: room.abortCooldownUntil? Math.max(0, Math.ceil((room.abortCooldownUntil - Date.now()) / 1000)): 0,
 };
 // 進行中の入力待ちは、本人の画面にだけ詳細を出す
 const a = room.action;
@@ -109,7 +118,94 @@ st.needAck = room.pendingAck.has(viewer.id);
 return st;
 }
 function send(p, obj) { if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(obj));}
-function broadcast(room) { for (const p of room.players) if (!p.isCpu) send(p, publicState(room, p));}
+function broadcast(room) { if (room.dissolved) return; for (const p of room.players) if (!p.isCpu) send(p, publicState(room, p));}
+
+/* ---------- 部屋の解散 (ホスト専用・ロビーのみ、パパヨー外部版と同仕様) ---------- */
+/* 解散したらルームを完全に削除する。同じコード/再接続トークンでは二度と入れない。
+   在室者全員に roomDissolved を通知し、クライアント側はセッションを消してトップへ戻る。 */
+function dissolveRoom(room) {
+room.dissolved = true; // 以後の broadcast / 状態送信を止める
+clearTimers(room);
+for (const p of room.players) {
+if (!p.isCpu) send(p, { type: 'roomDissolved', message: 'ホストが部屋を解散しました。トップページに戻ります。'});
+}
+rooms.delete(room.code);
+}
+
+/* ---------- 試合の中断投票 (全員同意、パパヨー外部版と同仕様) ---------- */
+/* 投票対象は「提案時点で接続中の人間プレイヤー」のみ。CPU席は投票対象外。
+   切断した人間プレイヤーは投票から除外される。提案者本人が切断したら提案自体を取り下げる。
+   1人でも拒否したら否決し、30秒間は再提案できない (クールダウン)。 */
+const ABORT_COOLDOWN_MS = 30000;
+function abortToLobby(room, message) {
+clearTimers(room);
+room.phase = 'lobby'; room.game = null; room.action = null; room.secret = null;
+room.pendingAck = new Set(); room.afterAck = null;
+room.reveal = null; room.spotlight = null; room.winners = null; room.endReason = null;
+room.history = []; room.abortVote = null;
+room.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false; p.aiKnow = {};});
+room.notice = message;
+room.log = [];
+addLog(room, message);
+broadcast(room);
+}
+function evaluateAbortVote(room) {
+const v = room.abortVote;
+if (!v) return;
+// 残っている投票対象全員が同意したら中断成立
+if (v.voterIds.length && v.voterIds.every(id => v.votes[id] === true)) {
+addLog(room, '全員の同意が揃ったので試合を中断します');
+abortToLobby(room, '🛑 試合は全員の同意で中断されました。進行中のゲームは破棄され、ロビーに戻りました。');
+}
+}
+function proposeAbort(room, player) {
+if (room.phase!== 'playing') throw new Error('今は中断を提案できません');
+if (player.isCpu) throw new Error('CPUは提案できません');
+if (room.abortVote) throw new Error('すでに中断の投票中です');
+const remain = room.abortCooldownUntil? Math.ceil((room.abortCooldownUntil - Date.now()) / 1000): 0;
+if (remain > 0) throw new Error(`否決直後のため、あと ${remain} 秒は再提案できません`);
+const voters = room.players.filter(p =>!p.isCpu && p.connected);
+room.abortVote = { proposerId: player.id, voterIds: voters.map(p => p.id), votes: { [player.id]: true}};
+room.notice = null;
+addLog(room, `🗳 ${player.name} が試合の中断を提案した (接続中の人間全員の同意が必要)`);
+broadcast(room);
+evaluateAbortVote(room); // 接続中の人間が提案者だけなら即成立
+}
+function voteAbort(room, player, agree) {
+const v = room.abortVote;
+if (!v) throw new Error('今は投票していません');
+if (!v.voterIds.includes(player.id)) throw new Error('あなたは投票対象ではありません');
+if (v.votes[player.id]!== undefined) throw new Error('すでに投票済みです');
+if (!agree) {
+room.abortVote = null;
+const cdMs = room.fast? 500: ABORT_COOLDOWN_MS;
+room.abortCooldownUntil = Date.now() + cdMs;
+addLog(room, `🗳 ${player.name} が拒否したので中断提案は否決されました。試合を続行します (${Math.round(cdMs / 1000)}秒間は再提案できません)`);
+broadcast(room);
+return;
+}
+v.votes[player.id] = true;
+addLog(room, `🗳 ${player.name} が中断に同意した`);
+broadcast(room);
+evaluateAbortVote(room);
+}
+function onPlayerDisconnected(room, player) {
+const v = room.abortVote;
+if (!v) return;
+if (v.proposerId === player.id) {
+room.abortVote = null;
+addLog(room, '🗳 中断の提案者が切断したので、提案は取り下げられました');
+broadcast(room);
+return;
+}
+if (v.voterIds.includes(player.id)) {
+v.voterIds = v.voterIds.filter(id => id!== player.id); // 切断者は投票から除外
+delete v.votes[player.id];
+addLog(room, `🗳 ${player.name} が切断したので投票対象から外れました`);
+broadcast(room);
+evaluateAbortVote(room);
+}
+}
 
 function later(room, ms, fn) {
 const t = setTimeout(() => { room.timers.delete(t); if (!room.closed) fn();}, ms);
@@ -195,6 +291,7 @@ room.action = { kind: 'sagePick', playerId: p.id, drawn};
 broadcast(room);
 }
 function sagePick(room, p, cardId) {
+cardId = Number(cardId); // ブラウザの dataset 経由では文字列で届くため数値にそろえる
 const a = room.action;
 if (!a || a.kind!== 'sagePick' || a.playerId!== p.id) throw new Error('今は賢者の選択中ではありません');
 const chosen = a.drawn.find(c => c.id === cardId);
@@ -219,6 +316,7 @@ broadcast(room);
 
 /* カードを出す共通処理 (人間・CPU共用) */
 function playCard(room, p, cardId) {
+cardId = Number(cardId); // ブラウザの dataset 経由では文字列で届くため数値にそろえる (文字列のままだと厳密比較で手札と一致せず出せなかった)
 const a = room.action;
 if (!a || a.kind!== 'play' || a.playerId!== p.id) throw new Error('あなたの番ではありません');
 const card = p.hand.find(c => c.id === cardId);
@@ -537,6 +635,7 @@ finishSpotlight(room, actor, card, `${target.name} さんは公開されてい�
 finishEffect(room, actor);
 }
 function execPick(room, p, cardId) {
+cardId = Number(cardId); // ブラウザの dataset 経由では文字列で届くため数値にそろえる
 const a = room.action;
 if (!a || a.kind!== 'execPick' || a.playerId!== p.id) throw new Error('今は選べません');
 const target = room.players.find(x => x.id === a.targetId);
@@ -616,6 +715,11 @@ let me = null, myRoom = null;
 ws.on('message', (raw) => {
 let m; try { m = JSON.parse(raw);} catch { return;}
 try {
+// 解散済みルームにぶら下がったままの接続は、在室扱いを解除してから処理する
+if (myRoom && myRoom.dissolved &&!['create', 'join', 'reconnect'].includes(m.type)) {
+me = null; myRoom = null;
+throw new Error('部屋は解散されました');
+}
 switch (m.type) {
 case 'create': {
 const room = {
@@ -623,7 +727,8 @@ code: newCode(), players: [], phase: 'lobby', fast:!!m.fast,
 log: [], history: [], turnNo: 1, game: null, action: null,
 secret: null, pendingAck: new Set(), afterAck: null,
 reveal: null, spotlight: null, winners: null, endReason: null,
-timers: new Set(), closed: false,
+timers: new Set(), closed: false, dissolved: false,
+abortVote: null, abortCooldownUntil: 0, notice: null,
 rig: RIG_OK && Array.isArray(m.riggedDeck)? { deck: m.riggedDeck.map(Number), start: m.riggedStart!= null? Number(m.riggedStart): null}: null,
 };
 me = makeSeat(String(m.name || 'プレイヤー').slice(0, 16), false);
@@ -670,6 +775,7 @@ case 'start': {
 if (!me ||!myRoom ||!me.isHost) throw new Error('ホストだけが開始できます');
 if (myRoom.phase!== 'lobby' && myRoom.phase!== 'gameEnd') throw new Error('今は開始できません');
 if (myRoom.players.length < 2) throw new Error('2人以上必要です (CPUを追加してください)');
+myRoom.abortVote = null; myRoom.abortCooldownUntil = 0; myRoom.notice = null;
 startGame(myRoom, myRoom.rig); break;
 }
 case 'play': if (!me ||!myRoom) throw new Error('部屋に入っていません'); playCard(myRoom, me, m.cardId); break;
@@ -679,10 +785,26 @@ case 'sagePick': if (!me ||!myRoom) throw new Error('部屋に入っていませ
 case 'blindPick': if (!me ||!myRoom) throw new Error('部屋に入っていません'); blindPick(myRoom, me, Number(m.pos)); break;
 case 'execPick': if (!me ||!myRoom) throw new Error('部屋に入っていません'); execPick(myRoom, me, m.cardId); break;
 case 'ack': if (!me ||!myRoom) throw new Error('部屋に入っていません'); ackSecret(myRoom, me); break;
+case 'proposeAbort': {
+if (!me ||!myRoom) throw new Error('部屋に入っていません');
+proposeAbort(myRoom, me); break;
+}
+case 'voteAbort': {
+if (!me ||!myRoom) throw new Error('部屋に入っていません');
+voteAbort(myRoom, me,!!m.agree); break;
+}
+case 'dissolve': {
+if (!me ||!myRoom ||!me.isHost) throw new Error('ホストだけが部屋を解散できます');
+if (myRoom.phase!== 'lobby') throw new Error('解散できるのはロビーだけです (ゲーム中は中断投票を使ってください)');
+dissolveRoom(myRoom);
+me = null; myRoom = null; // ホスト自身の接続も在室扱いを解除 (通知は全員に送信済み)
+break;
+}
 case 'backToLobby': {
 if (!me ||!myRoom ||!me.isHost) throw new Error('ホストだけが戻せます');
 clearTimers(myRoom);
 myRoom.phase = 'lobby'; myRoom.game = null; myRoom.action = null; myRoom.secret = null;
+myRoom.pendingAck = new Set(); myRoom.afterAck = null; myRoom.abortVote = null; myRoom.notice = null;
 myRoom.reveal = null; myRoom.spotlight = null; myRoom.winners = null; myRoom.endReason = null;
 myRoom.log = []; myRoom.history = [];
 myRoom.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false;});
@@ -692,7 +814,7 @@ broadcast(myRoom); break;
 } catch (e) { ws.send(JSON.stringify({ type: 'error', message: e.message}));}
 });
 ws.on('close', () => {
-if (me) { me.connected = false; me.ws = null; if (myRoom) broadcast(myRoom);}
+if (me) { me.connected = false; me.ws = null; if (myRoom &&!myRoom.dissolved) { onPlayerDisconnected(myRoom, me); broadcast(myRoom);}}
 });
 });
 

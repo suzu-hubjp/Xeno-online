@@ -11,6 +11,9 @@
    - 死神の疫病 (裏向き選択) で1枚捨てられること
    - 少年の革命 (2枚目) で英雄が転生すること
    - 再接続で同じ席に戻れること
+   - ブラウザ経路の再現: cardId を文字列で送っても play / execPick が通ること (手札クリックバグの回帰防止)
+   - 部屋の解散: 非ホスト不可 / 全員通知 / 旧コード・旧トークンで再入室不可 / 進行中は不可
+   - 試合の中断投票: CPU対象外 / 拒否で否決+クールダウン / 全員同意でロビーへ / 切断者は投票対象から除外
 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -322,6 +325,119 @@ async function main() {
       const s = await guest2.waitState(s => s.players.length === 2, '状態が復元された');
       ok(!!s, '再接続後にロビー状態が届く');
       host.close(); guest2.close();
+    }
+
+    console.log('== ブラウザ経路の再現: cardId を文字列で送っても出せる (手札クリックバグの回帰) ==');
+    {
+      // ブラウザは el.dataset.card で文字列のIDを送る。サーバーが数値IDと厳密比較すると一致せず出せなかった
+      // 転生=3 / A手札=9(皇帝) / B手札=10(英雄) / 山札: Aが4を引き、Bが6を引く
+      const host = new Client('A'); const b = new Client('B');
+      const code = await makeRoom(host, { deck: [3, 9, 10, 4, 6, 2, 5], start: 0 });
+      const jb = await joinRoom(b, code);
+      host.send({ type: 'start' });
+      const sA = await host.waitState(s => s.action && s.action.kind === 'play', 'Aの手番');
+      host.send({ type: 'play', cardId: String(sA.yourHand.find(x => x.rank === 9).id) }); // 文字列で送る
+      const sT = await host.waitState(s => s.action && s.action.kind === 'target', '文字列IDでも対象選択に進む', 30000);
+      ok(!!sT, '文字列 cardId で play が通り、対象選択に進んだ');
+      ok(!host.msgs.some(m => m.type === 'error' && m.message.includes('手札にありません')), '「手札にありません」エラーが出ていない');
+      host.send({ type: 'target', playerId: jb.playerId });
+      const sExec = await host.waitState(s => s.action && s.action.kind === 'execPick', '公開処刑の選択', 30000);
+      const heroOpt = sExec.action.options.find(o => o.rank === 10);
+      host.send({ type: 'execPick', cardId: String(heroOpt.id) }); // 文字列で送る
+      const end = await host.waitState(s => s.phase === 'gameEnd', '文字列IDの execPick で決着', 30000);
+      ok(end.players.find(p => p.id === jb.playerId).alive === false, '文字列 cardId で execPick も通り、Bが脱落した');
+      host.close(); b.close();
+    }
+
+    console.log('== 部屋の解散 ==');
+    {
+      const host = new Client('ホスト'); const guest = new Client('ゲスト');
+      const code = await makeRoom(host);
+      const jg = await joinRoom(guest, code);
+      const token = guest.joined.token;
+      guest.send({ type: 'dissolve' });
+      await guest.waitFor(m => m.type === 'error' && m.message.includes('ホストだけ'), '非ホストの解散はエラー');
+      ok(true, 'ホスト以外は解散できない (サーバー側チェック)');
+      host.send({ type: 'dissolve' });
+      await host.waitFor(m => m.type === 'roomDissolved', 'ホストに解散通知');
+      await guest.waitFor(m => m.type === 'roomDissolved', 'ゲストにも解散通知');
+      ok(true, '解散で全員に roomDissolved が通知された');
+      const late = new Client('遅れてきた人');
+      await late.connect();
+      late.send({ type: 'join', code, name: late.name });
+      await late.waitFor(m => m.type === 'error' && m.message.includes('部屋が見つかりません'), '旧コードでは入室不可');
+      ok(true, '旧ルームコードでは再入室できない');
+      const rec = new Client('再接続試行');
+      await rec.connect();
+      rec.send({ type: 'reconnect', code, token });
+      await rec.waitFor(m => m.type === 'error' && m.message.includes('部屋が見つかりません'), '旧トークンでは再接続不可');
+      ok(true, '旧トークンでも再接続できない (ルーム完全削除)');
+      host.close(); guest.close(); late.close(); rec.close();
+    }
+
+    console.log('== 解散はゲーム進行中はできない ==');
+    {
+      const host = new Client('ホスト');
+      const code = await makeRoom(host);
+      host.send({ type: 'addCpu' });
+      await host.waitState(s => s.players.length === 2, '2人揃った');
+      host.send({ type: 'start' });
+      await host.waitState(s => s.phase === 'playing', 'ゲーム開始');
+      host.send({ type: 'dissolve' });
+      await host.waitFor(m => m.type === 'error' && m.message.includes('ロビーだけ'), '進行中の解散はエラー');
+      ok(true, 'ゲーム進行中は解散できずエラーになる (中断投票と住み分け)');
+      host.close();
+    }
+
+    console.log('== 試合の中断投票: 拒否→否決+クールダウン / 全員同意→ロビーへ ==');
+    {
+      const host = new Client('ホスト'); const guest = new Client('ゲスト');
+      const code = await makeRoom(host);
+      await joinRoom(guest, code);
+      host.send({ type: 'addCpu' }); // CPU席は投票対象外の確認用
+      await host.waitState(s => s.players.length === 3, '3席 (人間2+CPU1)');
+      const stop = autoPlay(host);
+      host.send({ type: 'start' });
+      await host.waitState(s => s.phase === 'playing', 'ゲーム開始');
+      host.send({ type: 'proposeAbort' });
+      const v = await host.waitState(s => !!s.abortVote, '中断投票が始まる');
+      ok(v.abortVote.voterIds.length === 2, '投票対象は接続中の人間2人だけ (CPUは対象外)');
+      ok(v.abortVote.agreedIds.includes(v.youId) && v.abortVote.pendingIds.length === 1, '提案者は自動同意、残り1人が未投票');
+      guest.send({ type: 'voteAbort', agree: false });
+      const after = await host.waitState(s => !s.abortVote && s.phase === 'playing', '否決で試合続行');
+      ok(!!after, '1人の拒否で否決され、試合は続行する');
+      ok(after.abortCooldownSec >= 0, '否決後はクールダウン情報が届く');
+      await sleep(800); // fast時はクールダウン500ms。切れるのを待つ
+      host.send({ type: 'proposeAbort' });
+      await host.waitState(s => !!s.abortVote, 'クールダウン後に再提案できる');
+      guest.send({ type: 'voteAbort', agree: true });
+      const lobby = await host.waitState(s => s.phase === 'lobby', '全員同意でロビーへ', 30000);
+      ok(!!lobby, '全員同意で進行中のゲームを破棄してロビーに戻った');
+      ok(!!(lobby.notice && lobby.notice.includes('中断')), 'ロビーにお知らせ (notice) が表示される');
+      const gl = await guest.waitState(s => s.phase === 'lobby', 'ゲストもロビーへ', 30000);
+      ok(!!gl, 'ゲスト側もロビーに戻った');
+      stop(); host.close(); guest.close();
+    }
+
+    console.log('== 試合の中断投票: 切断者は投票対象から除外される ==');
+    {
+      const host = new Client('ホスト'); const g1 = new Client('ゲスト1'); const g2 = new Client('ゲスト2');
+      const code = await makeRoom(host);
+      const j1 = await joinRoom(g1, code);
+      await joinRoom(g2, code);
+      const stop = autoPlay(host);
+      host.send({ type: 'start' });
+      await host.waitState(s => s.phase === 'playing', 'ゲーム開始');
+      host.send({ type: 'proposeAbort' });
+      const v = await host.waitState(s => !!s.abortVote, '中断投票が始まる');
+      ok(v.abortVote.voterIds.length === 3, '投票対象は人間3人');
+      g1.close(); // 切断 → 投票対象から除外されるはず
+      const v2 = await host.waitState(s => s.abortVote && !s.abortVote.voterIds.includes(j1.playerId), '切断者が投票対象から外れる', 30000);
+      ok(!!v2, '切断者は投票対象から除外された');
+      g2.send({ type: 'voteAbort', agree: true });
+      const lobby = await host.waitState(s => s.phase === 'lobby', '残り全員同意でロビーへ', 30000);
+      ok(!!lobby, '切断者を除いた全員同意で中断が成立した');
+      stop(); host.close(); g2.close();
     }
   } finally {
     server.kill();
