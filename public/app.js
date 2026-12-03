@@ -51,6 +51,7 @@ session = null;
 localStorage.removeItem('zeno-session');
 S = null; myId = null; selectedCardId = null;
 $('roomInfo').classList.add('hidden');
+clearAbortHeader();
 show('screen-home');
 resetDissolveUi();
 showError(m.message || 'ホストが部屋を解散しました');
@@ -301,6 +302,7 @@ show('screen-game');
 renderGame();
 }
 function renderLobby() {
+clearAbortHeader(); // 中断ボタンは試合中だけヘッダーに出す
 $('lobbyCode').textContent = S.code;
 $('lobbyPlayers').innerHTML = S.players.map(p => `
 <div class="seat"><span class="rankchip rc${(p.colorIdx % 8) + 1}"><span class="n">${p.colorIdx + 1}</span></span>
@@ -407,18 +409,37 @@ renderSecret();
    スロット外形 = 幅112 x 高さ140 (名前プレート約23 + カード 68x90 + メタ行約19 + 余白)。
    中央クラスタ (山札+転生札) = 140 x 104 (54x72 の札 x2 + ラベル)。
    PAD = テーブル端からの最小マージン、GAP = 中央クラスタとスロットの最小間隔。 */
-const TBL = { SLOT_W: 112, SLOT_H: 140, CENTER_W: 140, CENTER_H: 104, PAD: 10, GAP: 14 };
+const TBL_PC = { SLOT_W: 112, SLOT_H: 140, CENTER_W: 140, CENTER_H: 104, PAD: 10, GAP: 14 };
+const TBL_MOBILE = { SLOT_W: 96, SLOT_H: 120, CENTER_W: 124, CENTER_H: 92, PAD: 8, GAP: 12 };
+const isMobileUi = () => document.body && document.body.classList.contains('ui-mobile');
+function tblDims() { return isMobileUi()? TBL_MOBILE: TBL_PC;}
 let lastTableGeom = null; // 検証用: 直近の配置計算結果 (px, テーブル左上原点) を保持する
+/* 配置計算結果 (検証用 lastTableGeom) を組み立てる。renderTable と、UI切り替え時の
+   スロット位置再計算 (relayoutTableSlots) の両方から使う。 */
+function buildTableGeom(aW, aH, centers) {
+const D = tblDims();
+return {
+aW, aH, mobile: isMobileUi(),
+center: { x: aW / 2 - D.CENTER_W / 2, y: aH / 2 - D.CENTER_H / 2, w: D.CENTER_W, h: D.CENTER_H },
+slots: centers.map(c => ({ playerId: S.players[c.seatIdx].id, cx: c.x, cy: c.y, x: c.x - D.SLOT_W / 2, y: c.y - D.SLOT_H / 2, w: D.SLOT_W, h: D.SLOT_H })),
+};
+}
+/* テーブル領域の実寸 (jsdom 等で clientWidth/Height が 0 の場合は表示モード別の設計寸法) */
+function tableAreaSize(area) {
+const mobile = isMobileUi();
+return { aW: area.clientWidth || (mobile? 420: 900), aH: area.clientHeight || (mobile? 380: 520)};
+}
 
 /* ポリゴン頂点の中心座標を計算する。半径 (rx, ry) は
    「スロットがテーブル内に PAD 以上入る上限」と「中央クラスタと重ならない下限」の
    両方を満たすよう決め、最後に押し出し+クランプで重なり/はみ出しを潰す。 */
 function tableSlotCenters(aW, aH, n, myIdx) {
+const D = tblDims();
 const cx = aW / 2, cy = aH / 2;
-const shW = TBL.SLOT_W / 2, shH = TBL.SLOT_H / 2;
-const chW = TBL.CENTER_W / 2, chH = TBL.CENTER_H / 2;
-const rxMax = Math.max(0, cx - shW - TBL.PAD), ryMax = Math.max(0, cy - shH - TBL.PAD);
-const rxMin = chW + shW + TBL.GAP, ryMin = chH + shH + TBL.GAP;
+const shW = D.SLOT_W / 2, shH = D.SLOT_H / 2;
+const chW = D.CENTER_W / 2, chH = D.CENTER_H / 2;
+const rxMax = Math.max(0, cx - shW - D.PAD), ryMax = Math.max(0, cy - shH - D.PAD);
+const rxMin = chW + shW + D.GAP, ryMin = chH + shH + D.GAP;
 const rx = Math.min(rxMax, Math.max(rxMin, aW * 0.34));
 const ry = Math.min(ryMax, Math.max(ryMin, aH * 0.34));
 const centers = [];
@@ -427,13 +448,13 @@ const k = (seatIdx - myIdx + n) % n; // 自分 (k=0) が最下点
 const ang = (90 + k * (360 / Math.max(n, 1))) * Math.PI / 180; // 2人=対向2点 / 3人=正三角形 / 4人=ひし形
 let dx = rx * Math.cos(ang), dy = ry * Math.sin(ang);
 for (let i = 0; i < 24; i++) { // 中央と矩形が重なる間は放射方向へ押し出す
-if (!(Math.abs(dx) < chW + shW + TBL.GAP && Math.abs(dy) < chH + shH + TBL.GAP)) break;
+if (!(Math.abs(dx) < chW + shW + D.GAP && Math.abs(dy) < chH + shH + D.GAP)) break;
 dx *= 1.07; dy *= 1.07;
 }
 centers.push({
 seatIdx,
-x: Math.min(Math.max(cx + dx, shW + TBL.PAD), aW - shW - TBL.PAD),
-y: Math.min(Math.max(cy + dy, shH + TBL.PAD), aH - shH - TBL.PAD),
+x: Math.min(Math.max(cx + dx, shW + D.PAD), aW - shW - D.PAD),
+y: Math.min(Math.max(cy + dy, shH + D.PAD), aH - shH - D.PAD),
 });
 }
 return centers;
@@ -451,13 +472,9 @@ const lb = $('rebirthLabel'); if (lb) lb.textContent = S.rebirthUsed? '転生札
 const dp = $('deckPile'); if (dp) dp.classList.toggle('used', S.deckCount === 0);
 const n = S.players.length;
 const myIdx = Math.max(0, S.players.findIndex(p => p.id === S.youId));
-const aW = area.clientWidth || 900, aH = area.clientHeight || 520;
+const { aW, aH } = tableAreaSize(area);
 const centers = tableSlotCenters(aW, aH, n, myIdx);
-lastTableGeom = {
-aW, aH,
-center: { x: aW / 2 - TBL.CENTER_W / 2, y: aH / 2 - TBL.CENTER_H / 2, w: TBL.CENTER_W, h: TBL.CENTER_H },
-slots: centers.map(c => ({ playerId: S.players[c.seatIdx].id, cx: c.x, cy: c.y, x: c.x - TBL.SLOT_W / 2, y: c.y - TBL.SLOT_H / 2, w: TBL.SLOT_W, h: TBL.SLOT_H })),
-};
+lastTableGeom = buildTableGeom(aW, aH, centers);
 slots.innerHTML = S.players.map((p, seatIdx) => {
 const ctr = centers[seatIdx];
 const x = ctr.x / aW * 100;
@@ -472,6 +489,59 @@ ${cardPart}
 <div class="tmeta">${p.alive? `手札 ${p.handCount} 枚`: '脱落'}${p.guarded? ' / 守護中': ''}</div>
 </div>`;
 }).join('');
+}
+
+/* UI切り替え時にテーブルスロットの位置だけを再計算して既存要素の left/top を付け替える。
+   スロット要素・手札・ログ・選択状態には一切触らない (パパヨーの連打バグ対策)。 */
+function relayoutTableSlots() {
+if (!S || !S.players || !S.players.length) return;
+const area = $('tableArea'), slotsEl = $('tableSlots');
+if (!area || !slotsEl) return;
+const slotEls = slotsEl.querySelectorAll('.tslot');
+if (!slotEls.length) return;
+const n = S.players.length;
+const myIdx = Math.max(0, S.players.findIndex(p => p.id === S.youId));
+const { aW, aH } = tableAreaSize(area);
+const centers = tableSlotCenters(aW, aH, n, myIdx);
+slotEls.forEach((el, i) => {
+const ctr = centers[i];
+if (!ctr) return;
+el.style.left = `${ctr.x / aW * 100}%`;
+el.style.top = `${ctr.y / aH * 100}%`;
+});
+lastTableGeom = buildTableGeom(aW, aH, centers);
+}
+
+/* ---------- PC/スマホ UI切り替え (端末ローカル設定) ----------
+   設定はこの端末の localStorage (専用キー 'zeno-ui-mode') だけに保存し、サーバーには送らない。
+   切り替えでやることは「body への表示クラス付け替え＋トグルボタンの文言＋テーブルスロット位置の
+   再計算」だけで、手札・場札・ログ・選択状態・WebSocket接続・セッションには一切触らない。
+   再読み込みも切断もしないので、表示が混ざったまま同じ部屋で遊べる (クロスプレイ可)。
+   パパヨーで起きた「切り替えのたびに全体を再描画し、連打でクリック対象が差し替わり続けて
+   操作できなくなる」バグへの対策がこの方式そのもの。
+   また飛行中ゴーストの実カード表示復帰は flyGhost 呼び出し時点で setTimeout を先に予約する
+   方式 (runFx) なので、飛行中に切り替えても実カードが隠れたままにはならない。 */
+const UI_MODE_KEY = 'zeno-ui-mode';
+let uiMode = null;
+function applyUiMode(mode) {
+uiMode = mode === 'mobile'? 'mobile': 'pc';
+document.body.classList.toggle('ui-mobile', uiMode === 'mobile');
+document.body.classList.toggle('ui-pc', uiMode!== 'mobile');
+const btn = $('btnUiMode');
+if (btn) btn.textContent = uiMode === 'mobile'? 'PC表示に切替': 'スマホ表示に切替';
+relayoutTableSlots();
+}
+function initUiMode() {
+let saved = null;
+try { saved = localStorage.getItem(UI_MODE_KEY);} catch { saved = null;}
+const initial = (saved === 'mobile' || saved === 'pc')? saved: ((window.innerWidth || 1024) < 820? 'mobile': 'pc');
+applyUiMode(initial);
+const btn = $('btnUiMode');
+if (btn) btn.addEventListener('click', () => {
+const next = uiMode === 'mobile'? 'pc': 'mobile';
+try { localStorage.setItem(UI_MODE_KEY, next);} catch {}
+applyUiMode(next);
+});
 }
 
 /* 選択中のカードの確定UI (2段階操作の2段目) */
@@ -500,14 +570,47 @@ selectedCardId = null;
 send({ type: 'play', cardId: id});
 }
 
-/* 試合の中断投票UI (全員同意): 提案ボタン / 投票パネル / 投票状況 */
+/* 試合の中断投票UI (全員同意): 提案ボタンはヘッダー (タイトル横) に置き、
+   メイン領域の幅/高さを確保する。投票が始まったらヘッダーに投票中チップを出し、
+   同意/拒否ボタンと投票状況は従来通り中央カラムの投票パネル (#abortArea) に出す。
+   中断の仕様自体 (全員同意・CPU対象外・拒否で否決+クールダウン等) はサーバー側のままで変更なし。
+   なおこれは「試合の中断」であり、放棄/投了の機能ではない (ボタン文言も「中断」系のまま)。 */
+function clearAbortHeader() {
+const hdr = $('abortHeader');
+if (hdr) { hdr.innerHTML = ''; hdr.classList.add('hidden');}
+}
 function renderAbort() {
 const box = $('abortArea');
 if (!box) return;
 box.innerHTML = '';
+const hdr = $('abortHeader');
+if (hdr) { hdr.innerHTML = ''; hdr.classList.add('hidden');}
 if (!S || S.phase!== 'playing') return;
 const nameOf = id => { const p = S.players.find(x => x.id === id); return p? p.name: '';};
 const v = S.abortVote;
+if (!v) {
+// 提案ボタンはヘッダー (タイトル横) に出す
+if (hdr) {
+hdr.classList.remove('hidden');
+const b = document.createElement('button');
+b.id = 'btnAbortHeader'; b.className = 'btn small abort-btn'; b.type = 'button';
+b.textContent = '試合を中断';
+if (S.abortCooldownSec > 0) {
+b.disabled = true;
+b.textContent = `試合を中断 (あと ${S.abortCooldownSec} 秒)`;
+b.title = '否決直後のため、クールダウンが終わるまで提案できません';
+}
+b.addEventListener('click', () => send({ type: 'proposeAbort'}));
+hdr.appendChild(b);
+}
+return;
+}
+if (hdr) {
+hdr.classList.remove('hidden');
+const chip = document.createElement('span');
+chip.className = 'abort-chip'; chip.textContent = '🗳 中断投票中';
+hdr.appendChild(chip);
+}
 if (v) {
 const panel = document.createElement('div'); panel.className = 'abort-panel';
 const title = document.createElement('div'); title.className = 'abort-title';
@@ -528,10 +631,6 @@ const w = document.createElement('div'); w.textContent = 'あなたは同意済�
 box.appendChild(panel);
 return;
 }
-const b = document.createElement('button'); b.className = 'btn small'; b.textContent = '試合の中断を提案する';
-if (S.abortCooldownSec > 0) { b.disabled = true; b.textContent = `試合の中断を提案する (否決直後のためあと ${S.abortCooldownSec} 秒は提案できません)`;}
-b.addEventListener('click', () => send({ type: 'proposeAbort'}));
-box.appendChild(b);
 }
 
 /* 部屋の解散 (ホスト専用・ロビーのみ): 誤操作防止に確認を1回挟む */
@@ -640,4 +739,5 @@ $('btnRename').addEventListener('click', () => send({ type: 'rename', name: $('i
 $('dissolveBtn').addEventListener('click', () => { $('dissolveConfirm').classList.remove('hidden'); $('dissolveBtn').disabled = true;});
 $('dissolveNo').addEventListener('click', resetDissolveUi);
 $('dissolveYes').addEventListener('click', () => send({ type: 'dissolve'}));
+initUiMode();
 connect();

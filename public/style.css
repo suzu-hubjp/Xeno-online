@@ -6,8 +6,13 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif}
 .hidden{display:none!important}
-.topbar{display:flex;justify-content:space-between;align-items:center;padding:10px 18px;background:#fffdf6;border-bottom:1px solid var(--line)}
+.topbar{display:flex;justify-content:space-between;align-items:center;padding:10px 18px;background:#fffdf6;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px}
 .brand{font-weight:900;font-size:1.15rem}.brand span{color:var(--muted);font-size:.85rem;margin-left:6px}
+.abort-header{display:flex;align-items:center;margin-left:14px;margin-right:auto;min-height:32px}
+.btn.abort-btn{background:#fff3f3;border-color:#d64550;color:#8e1414;font-weight:800;white-space:nowrap}
+.btn.abort-btn:hover{border-color:#a52a2a;background:#ffe9ec}
+.abort-chip{display:inline-block;background:#d64550;color:#fff;font-weight:800;font-size:.82rem;border-radius:999px;padding:4px 12px;white-space:nowrap}
+.ui-toggle{white-space:nowrap}
 .room-info{color:var(--muted)}.room-info b{color:var(--accent);letter-spacing:.15em}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px auto;max-width:640px;box-shadow:0 1px 4px rgba(120,100,40,.08)}
 main .panel{margin:0;max-width:none}
@@ -41,8 +46,9 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 
 /* ゲーム画面 */
 #screen-game{padding:14px}
-.pc-grid{display:grid;grid-template-columns:300px 1fr 360px;gap:14px;max-width:1460px;margin:0 auto;align-items:start}
-@media(min-width:1400px){.pc-grid{grid-template-columns:320px 1fr 380px}}
+.pc-grid{display:grid;grid-template-columns:300px 1fr 330px;gap:14px;max-width:1460px;margin:0 auto;align-items:start}
+@media(min-width:1400px){.pc-grid{grid-template-columns:320px 1fr 350px}}
+.pc-center{padding-bottom:22px}
 @media(max-width:1023px){.pc-grid{grid-template-columns:1fr}.pc-center{order:-1}}
 .pc-left,.pc-right{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow:auto}
 .pc-left h3,.pc-right h3,.pc-center h3{margin:8px 0;font-size:.95rem;color:var(--muted)}
@@ -84,13 +90,14 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .eff{align-self:flex-start;color:#fff;border-radius:999px;padding:2px 10px;font-weight:800;font-size:.85rem}
 .efficon{display:inline-flex;flex:none;width:52px;height:46px;border-radius:9px;background:#fffdf4;border:1px solid var(--line);overflow:hidden;align-items:center;justify-content:center}
 .efficon svg{width:100%;height:100%;display:block}
-.effect-list{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
-.effrow{display:flex;gap:9px;align-items:flex-start;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 9px}
+.effect-list{display:flex;flex-direction:column;gap:4px;margin-bottom:4px}
+.effrow{display:flex;gap:7px;align-items:flex-start;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:5px 7px}
+.effect-list .efficon{width:44px;height:40px}
 .effrow-body{min-width:0}
-.effrow-title{font-size:.92rem}
+.effrow-title{font-size:.88rem}
 .effmini{color:#fff;border-radius:999px;padding:1px 8px;font-weight:800;font-size:.72rem;white-space:nowrap}
-.effrow-short{color:var(--muted);font-size:.8rem;line-height:1.45}
-.effrow-desc{font-size:.84rem;line-height:1.6;margin-top:2px}
+.effrow-short{color:var(--muted);font-size:.76rem;line-height:1.4}
+.effrow-desc{font-size:.8rem;line-height:1.5;margin-top:1px}
 .sel-effect{display:flex;gap:12px;align-items:center;background:#fdf6da;border:2px solid var(--accent);border-radius:12px;padding:10px 12px;margin-bottom:4px}
 .sel-effect .efficon{width:76px;height:66px}
 .sel-effect-title{font-size:1rem;margin-bottom:3px}
@@ -109,14 +116,22 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .guessgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .guessbtn{display:flex;gap:8px;align-items:center}
 .guessbtn .rem{color:var(--muted);font-size:.78rem;margin-left:auto}
-.history .hitem{padding:7px 0;border-bottom:1px dashed var(--line);font-size:.9rem;line-height:1.55}
+.history .hitem{padding:5px 0;border-bottom:1px dashed var(--line);font-size:.86rem;line-height:1.5}
 .history .htitle{font-weight:800}
-.logbox{font-size:.86rem;line-height:1.6;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+.logbox{font-size:.82rem;line-height:1.5;color:var(--muted);display:flex;flex-direction:column;gap:2px}
 .logbox .li b{color:var(--text)}
-#screen-game .game-rules{max-width:1460px;margin:14px auto 0}
-.game-rules h3{margin:4px 0 8px;font-size:.95rem;color:var(--muted)}
-.rules-list{margin:0;padding-left:1.3em;line-height:1.75}
-.rules-list li{margin:5px 0}
+#screen-game .game-rules{max-width:1460px;margin:14px auto 0;font-size:.92rem}
+.game-rules h3{margin:4px 0 6px;font-size:.92rem;color:var(--muted)}
+.rules-list{margin:0;padding-left:1.3em;line-height:1.6}
+.rules-list li{margin:3px 0}
+/* 自分の手札の固定表示ドック: 中央カラム下部に sticky で固定する。
+   フロー内の位置 (テーブル+操作エリアの下) に確保領域ごと置かれるため、
+   テーブルや操作ボタンを覆わない。スクロールしても画面下部に留まり続ける。 */
+.hand-dock{position:sticky;bottom:10px;z-index:6;background:var(--panel);border:1px solid var(--accent-soft);border-radius:12px;padding:8px 12px 12px;margin-top:12px;box-shadow:0 -4px 14px rgba(120,100,40,.13)}
+.hand-dock h3{margin:2px 0 6px}
+.hand-dock .gcard{width:132px;min-height:176px}
+.hand-dock .gcard .num{font-size:1.8rem}
+.hand-dock .handrow{min-height:0}
 .winner{font-size:1.3rem;font-weight:900;color:var(--accent);margin:6px 0}
 .resultbox{border:1px solid var(--accent);border-radius:12px;padding:14px;margin-bottom:12px;background:#fffdf6}
 /* 中央テーブル (パパヨー風ポリゴン配置) とアニメーション */
@@ -153,3 +168,28 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .overlay{position:fixed;inset:0;background:rgba(70,60,30,.45);display:flex;align-items:center;justify-content:center;z-index:50}
 .modal{background:var(--panel);border:1px solid var(--accent);border-radius:14px;padding:20px;max-width:520px;width:92%}
 .modal h2{margin-top:0}
+/* スマホ表示 (body.ui-mobile): 1カラムでタップしやすい寸法にする。
+   切り替えはこのクラス付け替えだけで、DOMの再構築はしない (app.js の applyUiMode)。
+   中央テーブルのポリゴン配置は維持し、寸法だけ幅に合わせて縮小する
+   (スロット 96x120 / 中央クラスタ 124x92 は app.js の tblDims と一致させること)。 */
+body.ui-mobile .pc-grid{grid-template-columns:1fr;max-width:680px}
+body.ui-mobile .pc-center{order:-1}
+body.ui-mobile .pc-left,body.ui-mobile .pc-right{position:static;max-height:none;overflow:visible}
+body.ui-mobile .btn{padding:13px 18px;font-size:1.02rem}
+body.ui-mobile .btn.small{padding:10px 14px;font-size:.95rem}
+body.ui-mobile .targetbtn,body.ui-mobile .guessbtn{min-height:52px}
+body.ui-mobile .guessgrid{grid-template-columns:repeat(2,1fr)}
+body.ui-mobile .spotlight{min-height:0;flex-wrap:wrap}
+body.ui-mobile .table-area{height:380px}
+body.ui-mobile .table-center{width:124px;height:92px;gap:8px}
+body.ui-mobile .pile{width:56px}
+body.ui-mobile .pile .pile-card{width:48px;height:64px;min-height:64px}
+body.ui-mobile .tslot{width:96px}
+body.ui-mobile .tslot .tplate{max-width:96px}
+body.ui-mobile .gcard.mini{width:60px;height:80px;min-height:80px}
+body.ui-mobile .tslot-empty{width:60px;height:80px}
+body.ui-mobile .flipwrap.mini{width:60px;height:80px}
+body.ui-mobile .hand-dock{bottom:6px}
+body.ui-mobile .hand-dock .gcard{width:118px;min-height:158px}
+body.ui-mobile .topbar{padding:8px 12px}
+body.ui-mobile .abort-header{margin-left:8px}

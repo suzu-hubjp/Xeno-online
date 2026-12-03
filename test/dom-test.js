@@ -21,6 +21,14 @@
    - 誰かがカードを出すと、その人のスロットに場札 (.tslot .gcard) が現れること
    - 公開処刑 (皇帝のリグ済みシナリオ) で場に公開される2枚がフリップ (.flip-inner / .flip-back) でめくれること
    - 左の捨て札表示は従来通り残っていること (上の捨て札チップ検証がそれを兼ねる)
+   - 自分の手札が固定表示ドック (#handDock, position: sticky) に入り、相手の番でも対象選択などの
+     効果処理フェーズでも手札カードが表示され続けること
+   - 試合の中断ボタンがヘッダー (タイトル横, header.topbar 内の #btnAbortHeader) にあり、
+     そこから中断投票を開始できること (専用セッションで実際にクリックして確認)
+   - PC/スマホ UI切り替えトグル (ヘッダーの #btnUiMode) があり、切り替えは表示クラスの付け替え+
+     スロット位置の再計算だけで、手札・選択状態・接続・セッションに触らないこと。
+     トグルを20回連打した後でも選択状態が保たれ、手札をクリックしてカードが出せること。
+     スマホ表示でもテーブルの重なり・はみ出しがゼロであること (幾何検証)
    テスト高速化のため、create メッセージにだけ fast:true を差し込む WebSocket ラッパを使う。 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -170,6 +178,8 @@ async function main() {
     let turnPosBadgeOk = true, turnPosBadgeSeen = false;
     let tableSeen = false, slotsCountOk = false, selfBottomOk = false, slotCardSeen = false, pilesLabelOk = false;
     let geom4 = null;
+    let handDockSeen = false, handDockSticky = false, handSeenOpponentTurn = false, handSeenActionPhase = false;
+    let headerAbortSeen = false;
     const CARD_NAMES = ['少年', '兵士', '占師', '乙女', '死神', '貴族', '賢者', '精霊', '皇帝', '英雄'];
     const t0 = Date.now();
     let winner = null;
@@ -227,6 +237,27 @@ async function main() {
         }
         if (doc.querySelector('#tableSlots .tslot .gcard')) slotCardSeen = true;
         if (tslots.length === 4 && !geom4) geom4 = readGeom(dom.window);
+      }
+      // 手札固定表示ドックと、ヘッダーの中断ボタンの不変条件を毎回チェックする
+      {
+        const dock = doc.querySelector('#handDock');
+        const handInDock = dock && dock.querySelector('#myHand .gcard');
+        if (dock && dock.querySelector('#myHand')) {
+          handDockSeen = true;
+          try { const pos = dom.window.getComputedStyle(dock).position; if (pos === 'sticky' || pos === 'fixed') handDockSticky = true; } catch {}
+        }
+        if (handInDock) {
+          let st = null;
+          try { st = JSON.parse(dom.window.eval('JSON.stringify({p: S && S.phase, a: S && S.action ? S.action.kind : null, c: S && S.currentId, y: S && S.youId, v: !!(S && S.abortVote)})')); } catch {}
+          if (st && st.p === 'playing') {
+            if (st.c && st.c !== st.y) handSeenOpponentTurn = true; // 相手/CPUの番でも手札が見える
+            if (st.a && st.a !== 'play') handSeenActionPhase = true; // 対象選択などの効果処理中でも手札が見える
+            if (!st.v) {
+              const hb = doc.querySelector('header.topbar #btnAbortHeader');
+              if (hb && hb.textContent.includes('中断')) headerAbortSeen = true;
+            }
+          }
+        }
       }
       if (!strayDone && doc.querySelectorAll('#myHand .gcard').length >= 1) {
         // 試合中に「古い部屋への再接続」が割り込む状況を再現し、エラーが出ない/残らないことを確認する
@@ -304,6 +335,12 @@ async function main() {
         console.log(`    参考: テーブル ${geom4.aW}x${geom4.aH}px / 最下点スロットの下端はみ出し ${(b.y + b.h - geom4.aH).toFixed(1)}px (負の値 = 内側に余裕あり)`);
       }
     }
+    console.log('== 手札の固定表示ドック / ヘッダーの中断ボタン ==');
+    ok(handDockSeen, '自分の手札が固定表示ドック (#handDock) の中にある');
+    ok(handDockSticky, '手札ドックの position が sticky (固定表示) になっている');
+    ok(handSeenOpponentTurn, '相手/CPUの番でも手札がドックに表示され続けている');
+    ok(handSeenActionPhase, '対象選択などの効果処理フェーズでも手札がドックに表示され続けている');
+    ok(headerAbortSeen, '試合中、ヘッダー (タイトル横) に「試合を中断」ボタンがある');
     dom.window.close();
 
     console.log('== 中央テーブルのレイアウト数値検証 (2人/3人) ==');
@@ -330,6 +367,83 @@ async function main() {
         console.log(`    参考: ${nP}人 / テーブル ${gL.aW}x${gL.aH}px / 最下点スロットの下端はみ出し ${(bL.y + bL.h - gL.aH).toFixed(1)}px (負の値 = 内側に余裕あり)`);
       }
       domL.window.close();
+    }
+
+    console.log('== ヘッダーの中断ボタンから中断投票を開始できる ==');
+    {
+      const domE = await JSDOM.fromURL(BASE + '/', {
+        resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(window) { window.WebSocket = TestWS; },
+      });
+      const docE = domE.window.document;
+      await waitFor(() => { try { return domE.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, 'ページEのWebSocket接続');
+      docE.querySelector('#inpName').value = '中断テスト';
+      docE.querySelector('#btnCreate').click();
+      await waitFor(() => !docE.querySelector('#screen-lobby').classList.contains('hidden'), 'ページEのロビー表示');
+      ok(!docE.querySelector('#btnAbortHeader'), 'ロビーではヘッダーに中断ボタンが出ていない');
+      docE.querySelector('#btnAddCpu').click();
+      await waitFor(() => docE.querySelectorAll('#lobbyPlayers .seat').length === 2, 'ページEで2席そろう');
+      docE.querySelector('#btnStart').click();
+      const hbtn = await waitFor(() => docE.querySelector('header.topbar #btnAbortHeader'), 'ページEでヘッダーに中断ボタンが出る', 30000);
+      ok(!!hbtn, 'ヘッダー (タイトル横) に中断ボタン (#btnAbortHeader) がある');
+      ok(hbtn.textContent.includes('中断') && !hbtn.textContent.includes('放棄'), 'ボタンの文言が「中断」系である (放棄/投了ではない)');
+      ok(!docE.querySelector('#abortArea #btnAbortHeader') && !docE.querySelector('#abortArea button'), '中央カラムの旧置き場所には提案ボタンが残っていない');
+      hbtn.click();
+      // 接続中の人間が提案者だけの構成では、提案=全員同意で即座にロビーへ戻る (サーバー仕様)
+      await waitFor(() => !docE.querySelector('#screen-lobby').classList.contains('hidden'), 'ページEで中断が成立してロビーに戻る', 30000);
+      ok(!docE.querySelector('#screen-lobby').classList.contains('hidden'), 'ヘッダーのボタンから中断投票を開始し、中断が成立してロビーに戻れた');
+      ok((docE.querySelector('#lobbyNotice') ? docE.querySelector('#lobbyNotice').textContent : '').includes('中断'), 'ロビーに中断のお知らせが表示される');
+      domE.window.close();
+    }
+
+    console.log('== PC/スマホ UI切り替え (連打20回でも操作継続できる) ==');
+    {
+      const domF = await JSDOM.fromURL(BASE + '/', {
+        resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(window) { window.WebSocket = TestWS; },
+      });
+      const docF = domF.window.document;
+      await waitFor(() => { try { return domF.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, 'ページFのWebSocket接続');
+      const tgl = docF.querySelector('header.topbar #btnUiMode');
+      ok(!!tgl, 'ヘッダーにUI切り替えトグル (#btnUiMode) がある');
+      ok(docF.body.classList.contains('ui-pc'), '初回はPC表示になっている (jsdomの画面幅 1024 での自動判定)');
+      docF.querySelector('#inpName').value = '切替テスト';
+      docF.querySelector('#btnCreate').click();
+      await waitFor(() => !docF.querySelector('#screen-lobby').classList.contains('hidden'), 'ページFのロビー表示');
+      docF.querySelector('#btnAddCpu').click();
+      await waitFor(() => docF.querySelectorAll('#lobbyPlayers .seat').length === 2, 'ページFで2席そろう');
+      docF.querySelector('#btnStart').click();
+      // 自分の番 (手札がクリック可能) になるまで待つ
+      const pick = await waitFor(() => docF.querySelector('#myHand .gcard.pickable'), 'ページFで自分の手札がクリック可能になる', 60000);
+      pick.click(); await sleep(250);
+      ok(!!docF.querySelector('#myHand .gcard.sel') && !!docF.querySelector('#btnPlayConfirm'), 'カードを選択できた (選択状態+確定ボタン)');
+      const sessionBefore = domF.window.eval('localStorage.getItem("zeno-session")');
+      // スマホ表示の幾何検証: 1回切り替えてスロット配置を読み、重なり・はみ出しゼロを確認
+      tgl.click(); await sleep(120);
+      ok(docF.body.classList.contains('ui-mobile'), 'トグル1回でスマホ表示 (body.ui-mobile) になる');
+      ok(domF.window.eval('localStorage.getItem("zeno-ui-mode")') === 'mobile', 'UIモードが localStorage の専用キーに保存される');
+      const gMob = readGeom(domF.window);
+      const probsMob = geomProblems(gMob);
+      ok(!!gMob && gMob.mobile === true && probsMob.length === 0, `スマホ表示でもテーブルの重なり・はみ出しゼロ${probsMob.length ? ' (' + probsMob.join(' / ') + ')' : ''}`);
+      ok(!!docF.querySelector('#myHand .gcard.sel'), 'スマホ表示に切り替えてもカードの選択状態が保たれている');
+      tgl.click(); await sleep(120);
+      ok(docF.body.classList.contains('ui-pc'), 'トグル2回でPC表示に戻る');
+      // 連打20回: 偶数回なのでPC表示に戻る。手札・ログ・選択状態・接続・セッションに触らないことを確認
+      for (let i = 0; i < 20; i++) tgl.click();
+      await sleep(150);
+      ok(docF.body.classList.contains('ui-pc'), 'トグル20回連打の後はPC表示 (偶数回) に戻っている');
+      ok(domF.window.eval('localStorage.getItem("zeno-ui-mode")') === 'pc', '連打後もUIモードの保存値が正しい');
+      ok(domF.window.eval('ws && ws.readyState') === 1, '連打してもWebSocket接続が切れていない (再接続なし)');
+      ok(domF.window.eval('localStorage.getItem("zeno-session")') === sessionBefore, '連打してもセッションが変わっていない');
+      ok(!!docF.querySelector('#myHand .gcard.sel') && !!docF.querySelector('#btnPlayConfirm'), '連打してもカードの選択状態と確定ボタンがそのまま残っている');
+      const gPc = readGeom(domF.window);
+      ok(geomProblems(gPc).length === 0, '連打後のPC表示でもテーブルの重なり・はみ出しゼロ');
+      // 連打の後でも手札をクリックしてカードが出せること
+      docF.querySelector('#btnPlayConfirm').click();
+      await waitFor(() => docF.querySelector('#spotlightArea .gcard') || !docF.querySelector('#btnPlayConfirm'), 'ページFで連打後もカードを出せる', 30000);
+      ok(!docF.body.textContent.includes('手札にありません'), '連打後にカードを出しても「手札にありません」エラーが出ていない');
+      ok(!!docF.querySelector('#spotlightArea .gcard'), '連打後に出したカードがスポットライトに表示された');
+      domF.window.close();
     }
 
     console.log('== 公開処刑のフリップ (皇帝のリグ済みシナリオ) ==');

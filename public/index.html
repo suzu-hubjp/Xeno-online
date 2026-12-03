@@ -9,6 +9,8 @@
 <body>
 <header class="topbar">
   <div class="brand">ゼノ <span>XENO オンライン</span></div>
+  <div id="abortHeader" class="abort-header hidden"></div>
+  <button id="btnUiMode" class="btn small ui-toggle" type="button">スマホ表示に切替</button>
   <div id="roomInfo" class="room-info hidden">ルーム <b id="roomCode"></b> <span id="connState"></span></div>
 </header>
 
@@ -88,8 +90,10 @@
         <div id="tableSlots"></div>
       </div>
       <div id="actionArea" class="action-area"></div>
-      <h3>自分の手札</h3>
-      <div id="myHand" class="handrow"></div>
+      <div id="handDock" class="hand-dock">
+        <h3>自分の手札</h3>
+        <div id="myHand" class="handrow"></div>
+      </div>
     </section>
     <aside class="pc-right panel">
       <h3>カード効果一覧 <button id="btnEffectToggle" class="btn small" type="button">閉じる</button></h3>
