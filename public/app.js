@@ -166,12 +166,13 @@ $('btnStart').disabled = S.players.length < 2;
 }
 function playerName(id) { const p = S.players.find(x => x.id === id); return p? p.name: '';}
 
-/* 捨て札チップ: #番号は「ゲーム全体で何番目に捨てられたか」の通し番号。
-   一番新しい捨て札 (番号が最大の1枚) には「直前」バッジと強調枠を付け、
-   次のプレイで新しい捨て札が出たらバッジはそちらへ移る。 */
-function discardChipHtml(d) {
-const isLast = S && S.lastDiscardSeq > 0 && d.seq === S.lastDiscardSeq;
-return `<span class="dwrap${isLast? ' last': ''}" title="${d.seq}番目に捨てられたカード${isLast? ' (直前)': ''}"><span class="dmini rc${d.rank}">${d.rank}</span><span class="dseq">#${d.seq}</span>${isLast? '<span class="dlast">直前</span>': ''}</span>`;
+/* 捨て札チップ: 主表示は数字ではなく役名 (カード名)。
+   小さい番号バッジは「そのプレイヤーの中で何枚目か」 (プレイヤー基準、サーバーが n で送ってくる)。
+   その人の一番新しい捨て札 (各プレイヤーの最後の1枚) には全員分それぞれ
+   「最新」バッジと強調枠を付け、自分の番の前に全員が最後に何を出したか一目で分かるようにする。 */
+function discardChipHtml(d, isLatest) {
+const art = (typeof cardArtSvg === 'function')? cardArtSvg(d.rank): '';
+return `<span class="dwrap${isLatest? ' latest': ''}" title="${esc(CARDS[d.rank].name)} (${d.n}枚目)${isLatest? ' — この人の最新の捨て札': ''}"><span class="dicon">${art}</span><span class="dname">${esc(CARDS[d.rank].name)}</span><span class="dnum">${d.n}</span>${isLatest? '<span class="dlatest">最新</span>': ''}</span>`;
 }
 
 function renderGame() {
@@ -184,13 +185,14 @@ else if (cur) status = `${cur.name} さんの番${cur.isCpu? ' (CPUが考え中�
 else status = '進行中…';
 $('statusBar').textContent = status;
 
-// 左: プレイヤー一覧と場の情報
+// 左: プレイヤー一覧と場の情報 (並びはサーバーが送る順のまま表示する。
+// 試合中は「最初の手番の人から席順」の手番順で固定され、手番が進んでも入れ替わらない)
 $('playersBar').innerHTML = S.players.map(p => `
 <div class="pcard ${S.currentId === p.id && S.phase === 'playing'? 'turn': ''} ${p.alive? '': 'dead'}">
 <span class="nm">${esc(p.name)}</span> ${p.isCpu? '<span class="tag">CPU</span>': ''} ${p.id === S.youId? '<span class="tag">あなた</span>': ''}
 <div class="meta">${p.alive? `手札 ${p.handCount} 枚`: '脱落'}${p.guarded? ' / 守護中': ''}${p.sage? ' / 賢者の選択あり': ''}
 ${p.knownRank? `<br>手札公開中: <b>${esc(cname(p.knownRank))}</b>`: ''}
-<br>捨て札: ${p.discards.length? p.discards.map(d => discardChipHtml(d)).join(''): 'なし'}</div>
+<br>捨て札: ${p.discards.length? p.discards.map((d, i) => discardChipHtml(d, i === p.discards.length - 1)).join(''): 'なし'}</div>
 </div>`).join('');
 $('fieldInfo').innerHTML = `山札残り <b>${S.deckCount}</b> 枚 / 転生札: <b>${S.rebirthUsed? '使用済み': '未使用 (伏せ)'}</b><br>ターン <b>${S.turnNo}</b>`;
 $('revealArea').innerHTML = S.reveal? `<h3>場の公開情報 (公開処刑)</h3><div class="handrow">${S.reveal.map(c => cardHtml(c.rank)).join('')}</div>`: '';

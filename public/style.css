@@ -51,13 +51,14 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .pcard.dead{opacity:.55}
 .pcard .nm{font-weight:800}
 .pcard .meta{color:var(--muted);font-size:.85rem;margin-top:3px;line-height:1.5}
-.dmini{display:inline-block;min-width:20px;text-align:center;border-radius:5px;color:#fff;font-size:.75rem;font-weight:800;padding:1px 3px;margin-right:3px}
-.dwrap{display:inline-flex;align-items:center;gap:1px;margin:0 5px 3px 0;padding:1px 5px 1px 1px;border-radius:7px;border:1px solid transparent;vertical-align:middle}
-.dwrap .dmini{margin-right:1px}
-.dwrap .dseq{font-size:.68rem;font-weight:700;color:var(--muted)}
-.dwrap.last{border-color:var(--bad);background:#ffe9ec;box-shadow:0 0 0 1px var(--bad)}
-.dwrap.last .dseq{color:var(--bad)}
-.dlast{font-size:.68rem;font-weight:900;color:#fff;background:var(--bad);border-radius:999px;padding:0 6px;line-height:1.6;margin-left:3px}
+.dwrap{display:inline-flex;align-items:center;gap:4px;margin:0 5px 3px 0;padding:1px 6px 1px 2px;border-radius:7px;border:1px solid var(--line);background:#fff;vertical-align:middle}
+.dwrap .dicon{display:inline-flex;width:24px;height:21px;border-radius:5px;overflow:hidden;flex:none;align-items:center;justify-content:center}
+.dwrap .dicon svg{width:100%;height:100%;display:block}
+.dwrap .dname{font-size:.82rem;font-weight:800;color:var(--text)}
+.dwrap .dnum{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:.62rem;font-weight:700;color:var(--muted);padding:0 3px}
+.dwrap.latest{border-color:var(--bad);background:#ffe9ec;box-shadow:0 0 0 1px var(--bad)}
+.dwrap.latest .dnum{color:var(--bad);border-color:var(--bad)}
+.dlatest{font-size:.68rem;font-weight:900;color:#fff;background:var(--bad);border-radius:999px;padding:0 6px;line-height:1.6;margin-left:2px}
 .discard-hint{font-size:.75rem;margin:2px 0 8px}
 .field-info{line-height:1.7;color:var(--muted)}.field-info b{color:var(--text)}
 .status-bar{background:#fdf6da;border:1px solid var(--accent);border-radius:10px;padding:10px 14px;font-weight:800;margin-bottom:12px}

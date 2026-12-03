@@ -14,7 +14,8 @@
    - ブラウザ経路の再現: cardId を文字列で送っても play / execPick が通ること (手札クリックバグの回帰防止)
    - 部屋の解散: 非ホスト不可 / 全員通知 / 旧コード・旧トークンで再入室不可 / 進行中は不可
    - 試合の中断投票: CPU対象外 / 拒否で否決+クールダウン / 全員同意でロビーへ / 切断者は投票対象から除外
-   - 捨て札にゲーム全体の通し番号 (seq) が順番通り付き、最新の1枚が lastDiscardSeq と一致すること
+   - 捨て札の番号がプレイヤー基準 (その人の1枚目, 2枚目, ...) で付き、全体の通し番号は廃止されていること
+   - プレイヤー一覧が手番順 (最初の手番プレイヤーから席順) で固定されること
 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -150,15 +151,32 @@ async function main() {
       ok(!!end.endReason, `ゲームが最後まで進んだ (理由: ${end.endReason})`);
       ok(Array.isArray(end.winners), '勝者情報がある');
       ok(end.finalHands && end.finalHands.length === 4, '最終手札が全員分公開された');
-      console.log('== 捨て札の通し番号 (順番) ==');
+      console.log('== 捨て札の番号はプレイヤー基準 ==');
       const allDiscards = end.players.flatMap(p => p.discards);
-      const seqs = allDiscards.map(d => d.seq).sort((a, b) => a - b);
-      ok(allDiscards.length >= 2 && seqs.every((v, i) => v === i + 1), `捨て札に全体の通し番号が 1 から順番通り付いている (計${allDiscards.length}枚)`);
-      ok(end.lastDiscardSeq === allDiscards.length, 'lastDiscardSeq が最新の捨て札の番号と一致する');
-      ok(allDiscards.filter(d => d.seq === end.lastDiscardSeq).length === 1, '「直前」の対象になる捨て札はちょうど1枚だけ');
-      ok(end.players.every(p => p.discards.every((d, i, arr) => i === 0 || arr[i - 1].seq < d.seq)), '各プレイヤーの捨て札は番号の昇順に並んでいる');
-      ok(allDiscards.every(d => typeof d.rank === 'number' && typeof d.seq === 'number'), '捨て札は {rank, seq} の形で届いている');
+      ok(allDiscards.length >= 2, `捨て札が複数枚出た (計${allDiscards.length}枚)`);
+      ok(end.players.every(p => p.discards.every((d, i) => d.n === i + 1)), '各プレイヤーの捨て札の番号が、その人の中で 1, 2, 3... と順番通り (プレイヤー基準)');
+      ok(allDiscards.every(d => typeof d.rank === 'number' && typeof d.n === 'number' && !('seq' in d)), '捨て札は {rank, n} の形で届いている (全体の通し番号 seq は廃止)');
+      ok(!('lastDiscardSeq' in end), '全体基準の lastDiscardSeq は送られていない (廃止)');
+      ok(end.players.filter(p => p.discards.length > 0).length >= 2, '複数プレイヤーに捨て札がある (各人の最新がそれぞれ分かる前提が成り立つ)');
       stop(); host.close();
+    }
+
+    console.log('== プレイヤー一覧は手番順 (最初の手番から席順) で固定 ==');
+    {
+      // 転生=4 / A手札=3 / B手札=8 / C手札=5。start=2 で C が最初の手番。
+      // 手番順の並びは [C, A, B] (C を先頭に席順) になるはずで、手番が進んでも変わらない。
+      const host = new Client('A'); const b = new Client('B'); const c = new Client('C');
+      const code = await makeRoom(host, { deck: [4, 3, 8, 5, 4, 6, 7, 2], start: 2 });
+      const jb = await joinRoom(b, code); const jc = await joinRoom(c, code);
+      const stopC = autoPlay(c);
+      host.send({ type: 'start' });
+      const s0 = await c.waitMsgState(s => s.phase === 'playing', '手番順チェックの初期状態');
+      const expectedOrder = [jc.playerId, host.joined.playerId, jb.playerId];
+      ok(s0.currentId === jc.playerId, '最初の手番は C (rigged start=2)');
+      ok(JSON.stringify(s0.players.map(p => p.id)) === JSON.stringify(expectedOrder), `プレイヤー一覧が手番順 [C, A, B] になっている (実際: ${s0.players.map(p => p.name).join(',')})`);
+      const s1 = await c.waitMsgState(s => s.phase === 'playing' && s.currentId && s.currentId !== jc.playerId, '手番が次の人へ進んだ状態', 60000);
+      ok(JSON.stringify(s1.players.map(p => p.id)) === JSON.stringify(expectedOrder), '手番が進んでもプレイヤー一覧の並びは変わらない (固定)');
+      stopC(); host.close(); b.close(); c.close();
     }
 
     console.log('== 透視の秘密保持 ==');

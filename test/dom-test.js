@@ -9,7 +9,9 @@
    - 試合中に古い部屋への再接続エラーが割り込んでも、ゲーム画面に「部屋が見つかりません」が出ない/残らないこと
    - ページを開いた直後の自動再接続が失敗しても、トップ画面に赤字エラーが出ず、黙ってセッションが破棄されること
      (逆に、手動で存在しないルームコードを入力して参加に失敗した場合はトップ画面に赤字エラーが出ること)
-   - 捨て札に全体の通し番号 (#番号) が付き、最新の捨て札に「直前」バッジが付いて、プレイが進むと移ること
+   - 捨て札が役名 (カード名) で表示され、番号はプレイヤー基準 (その人の何枚目か) で、
+     各プレイヤーの最新の捨て札にそれぞれ「最新」バッジ+強調が付くこと
+   - 左のプレイヤー一覧の並び (手番順) が試合中ずっと固定されていること
    テスト高速化のため、create メッセージにだけ fast:true を差し込む WebSocket ラッパを使う。 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -122,25 +124,40 @@ async function main() {
 
     let artChecked = false, selEffectSeen = false, spotlightArtSeen = false;
     let strayDone = false, roomErrSeenInGame = false;
-    let discardSeqSeen = new Set(), lastBadgeSeqs = new Set(), badgeInvariantOk = true, badgeChecked = false;
+    let perPlayerSeqOk = true, latestInvariantOk = true, latestChecked = false, latestSimultaneousMax = 0, discardNamesOk = true, discardChipsSeen = 0;
+    let orderSeen = null, orderStable = true;
+    const CARD_NAMES = ['少年', '兵士', '占師', '乙女', '死神', '貴族', '賢者', '精霊', '皇帝', '英雄'];
     const t0 = Date.now();
     let winner = null;
     while (Date.now() - t0 < 150000) {
       winner = doc.querySelector('#actionArea .resultbox .winner');
       if (winner) break;
       if (doc.querySelector('#gameError').textContent.includes('部屋が見つかりません')) roomErrSeenInGame = true;
-      // 捨て札の通し番号と「直前」バッジの不変条件を毎回チェックする
-      const wraps = [...doc.querySelectorAll('#playersBar .dwrap')];
-      if (wraps.length) {
-        const seqOf = w => Number(w.querySelector('.dseq').textContent.replace('#', ''));
-        const seqs = wraps.map(seqOf);
-        seqs.forEach(s => discardSeqSeen.add(s));
-        const sorted = [...seqs].sort((a, b) => a - b);
-        if (!sorted.every((v, i) => v === i + 1)) badgeInvariantOk = false; // 1..N で欠け・重複がない
-        const lasts = wraps.filter(w => w.classList.contains('last'));
-        if (lasts.length !== 1 || seqOf(lasts[0]) !== Math.max(...seqs) || !lasts[0].querySelector('.dlast') || lasts[0].querySelector('.dlast').textContent !== '直前') badgeInvariantOk = false;
-        else { badgeChecked = true; lastBadgeSeqs.add(seqOf(lasts[0])); }
+      // プレイヤー一覧の並び (手番順) が試合中ずっと固定されていることを毎回チェックする
+      const pcardNames = [...doc.querySelectorAll('#playersBar .pcard .nm')].map(el => el.textContent.trim());
+      if (pcardNames.length >= 2) {
+        if (!orderSeen) orderSeen = pcardNames.join('|');
+        else if (orderSeen !== pcardNames.join('|')) orderStable = false;
       }
+      // 捨て札チップの不変条件をプレイヤーごとに毎回チェックする:
+      // 主表示が役名であること / 番号がその人の中で 1,2,3... (プレイヤー基準) であること /
+      // その人の最後の1枚だけに「最新」バッジ+強調が付くこと (複数プレイヤーに同時に付く)
+      let latestNow = 0;
+      for (const pc of doc.querySelectorAll('#playersBar .pcard')) {
+        const wraps = [...pc.querySelectorAll('.dwrap')];
+        if (!wraps.length) continue;
+        discardChipsSeen += wraps.length;
+        wraps.forEach((w, i) => {
+          const nameEl = w.querySelector('.dname');
+          if (!nameEl || !CARD_NAMES.includes(nameEl.textContent.trim())) discardNamesOk = false;
+          const numEl = w.querySelector('.dnum');
+          if (!numEl || Number(numEl.textContent) !== i + 1) perPlayerSeqOk = false;
+          const isLatest = w.classList.contains('latest') && w.querySelector('.dlatest') && w.querySelector('.dlatest').textContent === '最新';
+          if (i === wraps.length - 1) { if (!isLatest) latestInvariantOk = false; else { latestChecked = true; latestNow++; } }
+          else if (w.classList.contains('latest') || w.querySelector('.dlatest')) latestInvariantOk = false;
+        });
+      }
+      if (latestNow > latestSimultaneousMax) latestSimultaneousMax = latestNow;
       if (!strayDone && doc.querySelectorAll('#myHand .gcard').length >= 1) {
         // 試合中に「古い部屋への再接続」が割り込む状況を再現し、エラーが出ない/残らないことを確認する
         strayDone = true;
@@ -192,10 +209,13 @@ async function main() {
     ok(!doc.body.textContent.includes('手札にありません'), '「手札にありません」エラーが出ていない');
     ok(strayDone, '試合中の再接続割り込みチェックを実施した');
     ok(!roomErrSeenInGame && !doc.querySelector('#gameError').textContent.includes('部屋が見つかりません'), '試合開始から決着まで、ゲーム画面に「部屋が見つかりません」が出ていない');
-    console.log('== 捨て札の順番と直前バッジ ==');
-    ok(discardSeqSeen.size >= 2, `捨て札が複数枚出た状態を確認できた (番号: ${[...discardSeqSeen].sort((a, b) => a - b).join(',')})`);
-    ok(badgeChecked && badgeInvariantOk, '捨て札の通し番号が 1..N で正しく、「直前」バッジは常に最新の捨て札にちょうど1つ付いている');
-    ok(lastBadgeSeqs.size >= 2, `「直前」バッジがプレイの進行に合わせて新しいカードへ移った (移った先: ${[...lastBadgeSeqs].sort((a, b) => a - b).join(' → ')})`);
+    console.log('== 捨て札は役名表示+プレイヤー基準の番号+各人の最新強調 / 一覧は手番順で固定 ==');
+    ok(discardChipsSeen >= 2, `捨て札チップが複数表示された状態を確認できた (観測チップ数: ${discardChipsSeen})`);
+    ok(discardNamesOk, '捨て札チップの主表示が数字ではなく役名 (カード名) になっている');
+    ok(perPlayerSeqOk, '捨て札の番号がプレイヤー基準 (各プレイヤーの中で 1, 2, 3... ) になっている');
+    ok(latestChecked && latestInvariantOk, '各プレイヤーの最新の捨て札にだけ「最新」バッジ+強調が付いている');
+    ok(latestSimultaneousMax >= 2, `複数プレイヤーの最新捨て札が同時に強調された (同時に付いた最大: ${latestSimultaneousMax} 人分)`);
+    ok(orderSeen && orderStable, `左のプレイヤー一覧の並び (手番順: ${orderSeen ? orderSeen.split('|').join(' → ') : '?'}) が試合中ずっと固定されている`);
     dom.window.close();
   } finally {
     server.kill();

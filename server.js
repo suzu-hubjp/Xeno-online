@@ -55,11 +55,10 @@ function pushHistory(room, player, card, text) {
 room.history.unshift({ turnNo: room.turnNo, playerId: player.id, playerName: player.name, rank: card.rank, text});
 if (room.history.length > 60) room.history = room.history.slice(0, 60);
 }
-/* 捨て札には「ゲーム全体で何番目に捨てられたか」の通し番号 (dseq) を振る。
-   クライアントはこの番号で捨て札の順番を表示し、最大番号の1枚を「直前」と強調する。 */
+/* 捨て札の順番は「そのプレイヤーの中で何枚目か」というプレイヤー基準で扱う。
+   サーバーは状態送信時に各プレイヤーの捨て札へ連番 n (1枚目, 2枚目, ...) を付ける。
+   ゲーム全体の通し番号は付けない (以前の仕様はユーザーの意図と違ったため廃止)。 */
 function pushDiscard(room, p, card) {
-room.discardSeq = (room.discardSeq || 0) + 1;
-card.dseq = room.discardSeq;
 p.discards.push(card);
 }
 function setSpotlight(room, player, card, text, waiting) {
@@ -77,14 +76,24 @@ const st = {
 type: 'state', code: room.code, phase: room.phase,
 isHost: viewer?!!viewer.isHost: false,
 youId: viewer? viewer.id: null,
-players: room.players.map((p, idx) => ({
+/* プレイヤー一覧の並び: ロビーでは席順 (入室順)。試合中・決着時は「手番順」にする。
+   手番順 = ゲーム開始時の最初の手番プレイヤーを先頭に、席順に一周する並び。
+   開始時に決めた順で固定し、試合中に手番が進んでも並び自体は入れ替えない。
+   colorIdx は元の席番号のまま保持する。 */
+players: (() => {
+const list = room.players.map((p, idx) => ({
 id: p.id, name: p.name, isCpu: p.isCpu, isHost: p.isHost, connected: p.connected, colorIdx: idx,
 alive: p.alive, guarded: p.guarded, sage: p.sage,
 handCount: p.hand.length,
-discards: p.discards.map(c => ({ rank: c.rank, seq: c.dseq || 0})),
+discards: p.discards.map((c, i) => ({ rank: c.rank, n: i + 1 })),
 knownRank: (p.alive && p.hand.length && p.hand[0].known)? p.hand[0].rank: null,
-})),
-lastDiscardSeq: room.discardSeq || 0,
+}));
+if (g && (room.phase === 'playing' || room.phase === 'gameEnd') && list.length > 1) {
+const start = (((g.start != null? g.start: g.current) % list.length) + list.length) % list.length;
+if (start > 0) return list.slice(start).concat(list.slice(0, start));
+}
+return list;
+})(),
 log: room.log, history: room.history,
 spotlight: room.spotlight,
 deckCount: g? g.deck.length: 0,
@@ -150,7 +159,7 @@ clearTimers(room);
 room.phase = 'lobby'; room.game = null; room.action = null; room.secret = null;
 room.pendingAck = new Set(); room.afterAck = null;
 room.reveal = null; room.spotlight = null; room.winners = null; room.endReason = null;
-room.history = []; room.abortVote = null; room.discardSeq = 0;
+room.history = []; room.abortVote = null;
 room.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false; p.aiKnow = {};});
 room.notice = message;
 room.log = [];
@@ -243,11 +252,12 @@ deck = G.buildDeck();
 rebirthCard = deck.pop();
 room.players.forEach(p => { p.hand = [deck.pop()];});
 }
-room.game = { deck, rebirthCard, rebirthUsed: false, current: rig && rig.start!= null? rig.start: Math.floor(Math.random() * n)};
+const startIdx = rig && rig.start!= null? rig.start: Math.floor(Math.random() * n);
+room.game = { deck, rebirthCard, rebirthUsed: false, current: startIdx, start: startIdx };
 room.phase = 'playing';
 room.action = null; room.secret = null; room.pendingAck = new Set(); room.afterAck = null;
 room.reveal = null; room.spotlight = null; room.winners = null; room.endReason = null;
-room.history = []; room.log = []; room.turnNo = 1; room.discardSeq = 0;
+room.history = []; room.log = []; room.turnNo = 1;
 addLog(room, `ゲーム開始! ${n}人で対戦。最初の手番は ${room.players[room.game.current].name} さん。`);
 addLog(room, `転生札を1枚伏せて置いた。残りの山札は ${deck.length} 枚。`);
 beginTurn(room);
@@ -732,7 +742,7 @@ switch (m.type) {
 case 'create': {
 const room = {
 code: newCode(), players: [], phase: 'lobby', fast:!!m.fast,
-log: [], history: [], turnNo: 1, discardSeq: 0, game: null, action: null,
+log: [], history: [], turnNo: 1, game: null, action: null,
 secret: null, pendingAck: new Set(), afterAck: null,
 reveal: null, spotlight: null, winners: null, endReason: null,
 timers: new Set(), closed: false, dissolved: false,
@@ -814,7 +824,7 @@ clearTimers(myRoom);
 myRoom.phase = 'lobby'; myRoom.game = null; myRoom.action = null; myRoom.secret = null;
 myRoom.pendingAck = new Set(); myRoom.afterAck = null; myRoom.abortVote = null; myRoom.notice = null;
 myRoom.reveal = null; myRoom.spotlight = null; myRoom.winners = null; myRoom.endReason = null;
-myRoom.log = []; myRoom.history = []; myRoom.discardSeq = 0;
+myRoom.log = []; myRoom.history = [];
 myRoom.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false;});
 broadcast(myRoom); break;
 }
