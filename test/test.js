@@ -14,6 +14,7 @@
    - ブラウザ経路の再現: cardId を文字列で送っても play / execPick が通ること (手札クリックバグの回帰防止)
    - 部屋の解散: 非ホスト不可 / 全員通知 / 旧コード・旧トークンで再入室不可 / 進行中は不可
    - 試合の中断投票: CPU対象外 / 拒否で否決+クールダウン / 全員同意でロビーへ / 切断者は投票対象から除外
+   - 捨て札にゲーム全体の通し番号 (seq) が順番通り付き、最新の1枚が lastDiscardSeq と一致すること
 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -149,6 +150,14 @@ async function main() {
       ok(!!end.endReason, `ゲームが最後まで進んだ (理由: ${end.endReason})`);
       ok(Array.isArray(end.winners), '勝者情報がある');
       ok(end.finalHands && end.finalHands.length === 4, '最終手札が全員分公開された');
+      console.log('== 捨て札の通し番号 (順番) ==');
+      const allDiscards = end.players.flatMap(p => p.discards);
+      const seqs = allDiscards.map(d => d.seq).sort((a, b) => a - b);
+      ok(allDiscards.length >= 2 && seqs.every((v, i) => v === i + 1), `捨て札に全体の通し番号が 1 から順番通り付いている (計${allDiscards.length}枚)`);
+      ok(end.lastDiscardSeq === allDiscards.length, 'lastDiscardSeq が最新の捨て札の番号と一致する');
+      ok(allDiscards.filter(d => d.seq === end.lastDiscardSeq).length === 1, '「直前」の対象になる捨て札はちょうど1枚だけ');
+      ok(end.players.every(p => p.discards.every((d, i, arr) => i === 0 || arr[i - 1].seq < d.seq)), '各プレイヤーの捨て札は番号の昇順に並んでいる');
+      ok(allDiscards.every(d => typeof d.rank === 'number' && typeof d.seq === 'number'), '捨て札は {rank, seq} の形で届いている');
       stop(); host.close();
     }
 
@@ -275,7 +284,7 @@ async function main() {
         return me && me.discards.length === 1 && me.handCount === 1;
       }, 'Bが1枚捨てて手札1枚に戻る', 30000);
       const me = sB.players.find(p => p.id === jb.playerId);
-      ok(me.discards[0] === 9 || me.discards[0] === 4, `Bが引いた分から1枚捨てた (捨て札: ${me.discards[0]})`);
+      ok(me.discards[0].rank === 9 || me.discards[0].rank === 4, `Bが引いた分から1枚捨てた (捨て札: ${me.discards[0].rank})`);
       ok(me.alive, 'Bは生きている (英雄ではないため)');
       host.close(); b.close();
     }

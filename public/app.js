@@ -21,6 +21,7 @@ const $ = id => document.getElementById(id);
 let ws = null, S = null, myId = null, session = null;
 let selectedCardId = null, secretShownFor = null;
 let reconnectAttempt = null; // このソケットで試行した再接続の {code, token} (失敗時の切り分け用)
+let joinedThisPage = false; // このページを開いてから一度でも入室に成功したか (自動再接続の失敗を無言にするかの判定用)
 
 try { session = JSON.parse(localStorage.getItem('zeno-session') || 'null');} catch { session = null;}
 
@@ -36,6 +37,7 @@ ws.send(JSON.stringify({ type: 'reconnect', code: session.code, token: session.t
 ws.onmessage = ev => {
 const m = JSON.parse(ev.data);
 if (m.type === 'joined') {
+joinedThisPage = true;
 myId = m.playerId;
 session = { code: m.code, token: m.token};
 localStorage.setItem('zeno-session', JSON.stringify(session));
@@ -64,6 +66,19 @@ const attempted = reconnectAttempt; reconnectAttempt = null;
 const aboutOtherRoom = attempted && S && attempted.code!== S.code;
 const aboutStaleSession = attempted && session && (attempted.code!== session.code || attempted.token!== session.token);
 if (aboutOtherRoom || aboutStaleSession) return;
+if (!joinedThisPage) {
+/* ページを開いた直後の自動再接続の失敗: ユーザーは何も操作していないので、
+   赤字エラーは出さず、黙って古いセッションを破棄して通常のトップ画面を表示する。
+   (以前はここでトップにも「部屋が見つかりませんでした」が出続けていた)
+   手動でコードを入力して参加に失敗した場合は reqType が 'join' になるので、ここには来ず従来通りエラー表示される。 */
+console.warn(`[zeno] 自動再接続に失敗したため保存済みセッションを破棄しました: ${m.message}`);
+session = null; localStorage.removeItem('zeno-session');
+S = null; myId = null; selectedCardId = null;
+$('roomInfo').classList.add('hidden');
+show('screen-home');
+clearErrors();
+return;
+}
 // 自分の部屋が本当に無い (解散・サーバー再起動など): セッションを破棄してトップで知らせる
 session = null; localStorage.removeItem('zeno-session');
 S = null; myId = null; selectedCardId = null;
@@ -151,6 +166,14 @@ $('btnStart').disabled = S.players.length < 2;
 }
 function playerName(id) { const p = S.players.find(x => x.id === id); return p? p.name: '';}
 
+/* 捨て札チップ: #番号は「ゲーム全体で何番目に捨てられたか」の通し番号。
+   一番新しい捨て札 (番号が最大の1枚) には「直前」バッジと強調枠を付け、
+   次のプレイで新しい捨て札が出たらバッジはそちらへ移る。 */
+function discardChipHtml(d) {
+const isLast = S && S.lastDiscardSeq > 0 && d.seq === S.lastDiscardSeq;
+return `<span class="dwrap${isLast? ' last': ''}" title="${d.seq}番目に捨てられたカード${isLast? ' (直前)': ''}"><span class="dmini rc${d.rank}">${d.rank}</span><span class="dseq">#${d.seq}</span>${isLast? '<span class="dlast">直前</span>': ''}</span>`;
+}
+
 function renderGame() {
 const cur = S.players.find(p => p.id === S.currentId);
 const a = S.action;
@@ -167,7 +190,7 @@ $('playersBar').innerHTML = S.players.map(p => `
 <span class="nm">${esc(p.name)}</span> ${p.isCpu? '<span class="tag">CPU</span>': ''} ${p.id === S.youId? '<span class="tag">あなた</span>': ''}
 <div class="meta">${p.alive? `手札 ${p.handCount} 枚`: '脱落'}${p.guarded? ' / 守護中': ''}${p.sage? ' / 賢者の選択あり': ''}
 ${p.knownRank? `<br>手札公開中: <b>${esc(cname(p.knownRank))}</b>`: ''}
-<br>捨て札: ${p.discards.length? p.discards.map(r => `<span class="dmini rc${r}">${r}</span>`).join(''): 'なし'}</div>
+<br>捨て札: ${p.discards.length? p.discards.map(d => discardChipHtml(d)).join(''): 'なし'}</div>
 </div>`).join('');
 $('fieldInfo').innerHTML = `山札残り <b>${S.deckCount}</b> 枚 / 転生札: <b>${S.rebirthUsed? '使用済み': '未使用 (伏せ)'}</b><br>ターン <b>${S.turnNo}</b>`;
 $('revealArea').innerHTML = S.reveal? `<h3>場の公開情報 (公開処刑)</h3><div class="handrow">${S.reveal.map(c => cardHtml(c.rank)).join('')}</div>`: '';
@@ -300,7 +323,7 @@ return;
 }
 if (a.kind === 'guess') {
 const seen = {};
-for (const p of S.players) for (const r of p.discards) seen[r] = (seen[r] || 0) + 1;
+for (const p of S.players) for (const d of p.discards) seen[d.rank] = (seen[d.rank] || 0) + 1;
 for (const c of S.yourHand) seen[c.rank] = (seen[c.rank] || 0) + 1;
 const t = S.players.find(p => p.id === a.targetId);
 if (t && t.knownRank) seen[t.knownRank] = (seen[t.knownRank] || 0) + 1;

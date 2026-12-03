@@ -55,6 +55,13 @@ function pushHistory(room, player, card, text) {
 room.history.unshift({ turnNo: room.turnNo, playerId: player.id, playerName: player.name, rank: card.rank, text});
 if (room.history.length > 60) room.history = room.history.slice(0, 60);
 }
+/* 捨て札には「ゲーム全体で何番目に捨てられたか」の通し番号 (dseq) を振る。
+   クライアントはこの番号で捨て札の順番を表示し、最大番号の1枚を「直前」と強調する。 */
+function pushDiscard(room, p, card) {
+room.discardSeq = (room.discardSeq || 0) + 1;
+card.dseq = room.discardSeq;
+p.discards.push(card);
+}
 function setSpotlight(room, player, card, text, waiting) {
 room.spotlight = { playerId: player.id, playerName: player.name, rank: card.rank, text, waiting:!!waiting};
 }
@@ -74,9 +81,10 @@ players: room.players.map((p, idx) => ({
 id: p.id, name: p.name, isCpu: p.isCpu, isHost: p.isHost, connected: p.connected, colorIdx: idx,
 alive: p.alive, guarded: p.guarded, sage: p.sage,
 handCount: p.hand.length,
-discards: p.discards.map(c => c.rank),
+discards: p.discards.map(c => ({ rank: c.rank, seq: c.dseq || 0})),
 knownRank: (p.alive && p.hand.length && p.hand[0].known)? p.hand[0].rank: null,
 })),
+lastDiscardSeq: room.discardSeq || 0,
 log: room.log, history: room.history,
 spotlight: room.spotlight,
 deckCount: g? g.deck.length: 0,
@@ -142,7 +150,7 @@ clearTimers(room);
 room.phase = 'lobby'; room.game = null; room.action = null; room.secret = null;
 room.pendingAck = new Set(); room.afterAck = null;
 room.reveal = null; room.spotlight = null; room.winners = null; room.endReason = null;
-room.history = []; room.abortVote = null;
+room.history = []; room.abortVote = null; room.discardSeq = 0;
 room.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false; p.aiKnow = {};});
 room.notice = message;
 room.log = [];
@@ -239,7 +247,7 @@ room.game = { deck, rebirthCard, rebirthUsed: false, current: rig && rig.start!=
 room.phase = 'playing';
 room.action = null; room.secret = null; room.pendingAck = new Set(); room.afterAck = null;
 room.reveal = null; room.spotlight = null; room.winners = null; room.endReason = null;
-room.history = []; room.log = []; room.turnNo = 1;
+room.history = []; room.log = []; room.turnNo = 1; room.discardSeq = 0;
 addLog(room, `ゲーム開始! ${n}人で対戦。最初の手番は ${room.players[room.game.current].name} さん。`);
 addLog(room, `転生札を1枚伏せて置いた。残りの山札は ${deck.length} 枚。`);
 beginTurn(room);
@@ -330,7 +338,7 @@ function doPlay(room, p, card) {
 const g = room.game;
 p.hand = p.hand.filter(c => c.id!== card.id);
 card.known = false;
-p.discards.push(card);
+pushDiscard(room, p, card);
 forgetAbout(room, p.id);
 const isSecondBoy = card.rank === 1 && G.boysOut(room.players) === 2; // 自分が出した分を含め2枚目
 addLog(room, `${p.name} さんは ${G.cname(card.rank)} を出した。`);
@@ -474,7 +482,7 @@ return;
 function eliminate(room, p, reasonText) {
 const lost = p.hand.slice();
 p.hand = [];
-for (const c of lost) { c.known = false; p.discards.push(c);}
+for (const c of lost) { c.known = false; pushDiscard(room, p, c);}
 p.alive = false; p.guarded = false; p.sage = false;
 forgetAbout(room, p.id);
 addLog(room, `${p.name} さんが脱落… 手札は ${lost.map(c => G.cname(c.rank)).join('・')} だった。(${reasonText})`);
@@ -482,7 +490,7 @@ addLog(room, `${p.name} さんが脱落… 手札は ${lost.map(c => G.cname(c.r
 function rebirth(room, p, viaText) {
 const lost = p.hand.slice();
 p.hand = [];
-for (const c of lost) { c.known = false; p.discards.push(c);}
+for (const c of lost) { c.known = false; pushDiscard(room, p, c);}
 room.game.rebirthUsed = true;
 const rc = room.game.rebirthCard; rc.known = false;
 p.hand = [rc];
@@ -503,7 +511,7 @@ return { hero: true};
 }
 target.hand = target.hand.filter(c => c.id!== card.id);
 card.known = false;
-target.discards.push(card);
+pushDiscard(room, target, card);
 forgetAbout(room, target.id);
 addLog(room, `${target.name} さんは ${G.cname(card.rank)} を捨てた。残りの手札は伏せられたまま。`);
 return { hero: false};
@@ -724,7 +732,7 @@ switch (m.type) {
 case 'create': {
 const room = {
 code: newCode(), players: [], phase: 'lobby', fast:!!m.fast,
-log: [], history: [], turnNo: 1, game: null, action: null,
+log: [], history: [], turnNo: 1, discardSeq: 0, game: null, action: null,
 secret: null, pendingAck: new Set(), afterAck: null,
 reveal: null, spotlight: null, winners: null, endReason: null,
 timers: new Set(), closed: false, dissolved: false,
@@ -806,7 +814,7 @@ clearTimers(myRoom);
 myRoom.phase = 'lobby'; myRoom.game = null; myRoom.action = null; myRoom.secret = null;
 myRoom.pendingAck = new Set(); myRoom.afterAck = null; myRoom.abortVote = null; myRoom.notice = null;
 myRoom.reveal = null; myRoom.spotlight = null; myRoom.winners = null; myRoom.endReason = null;
-myRoom.log = []; myRoom.history = [];
+myRoom.log = []; myRoom.history = []; myRoom.discardSeq = 0;
 myRoom.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.guarded = false; p.sage = false;});
 broadcast(myRoom); break;
 }

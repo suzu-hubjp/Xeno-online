@@ -7,7 +7,9 @@
    - カード選択時に確定ボタン付近へ効果詳細 (.sel-effect) が出ること
    - ゲーム画面下部に試合全体のルール (.game-rules) が常時表示されること
    - 試合中に古い部屋への再接続エラーが割り込んでも、ゲーム画面に「部屋が見つかりません」が出ない/残らないこと
-     (逆に、本当に部屋が無いセッションだけの場合はトップ画面にエラーが出てセッションが破棄されること)
+   - ページを開いた直後の自動再接続が失敗しても、トップ画面に赤字エラーが出ず、黙ってセッションが破棄されること
+     (逆に、手動で存在しないルームコードを入力して参加に失敗した場合はトップ画面に赤字エラーが出ること)
+   - 捨て札に全体の通し番号 (#番号) が付き、最新の捨て札に「直前」バッジが付いて、プレイが進むと移ること
    テスト高速化のため、create メッセージにだけ fast:true を差し込む WebSocket ラッパを使う。 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -73,7 +75,7 @@ async function main() {
       ok(rulesText.includes(kw), `ルールに「${kw}」の説明がある`);
     }
 
-    console.log('== 本当に部屋が無いセッション (正規のエラー経路) ==');
+    console.log('== 自動再接続の失敗は無言 (トップ画面に赤字を出さない) ==');
     {
       const domB = await JSDOM.fromURL(BASE + '/', {
         resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
@@ -81,12 +83,32 @@ async function main() {
       });
       const docB = domB.window.document;
       await waitFor(() => { try { return domB.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, 'ページBのWebSocket接続');
+      // ページを開いた直後、保存済みの古いセッションで自動再接続が試みられて失敗する状況を再現する
       domB.window.eval(`session = { code: 'ZZZZ', token: 'stale-token' }; localStorage.setItem('zeno-session', JSON.stringify(session)); connect();`);
-      await waitFor(() => docB.querySelector('#homeError').textContent.includes('部屋が見つかりません'), 'ページBでトップにエラー表示');
-      ok(!docB.querySelector('#screen-home').classList.contains('hidden'), '部屋が無い場合はトップ画面に留まる');
-      ok(docB.querySelector('#homeError').textContent.includes('部屋が見つかりません'), 'トップ画面に「部屋が見つかりません」が出る (正規のエラー表示は壊れていない)');
+      await waitFor(() => domB.window.eval('localStorage.getItem("zeno-session")') === null, 'ページBで古いセッションが破棄される');
+      await sleep(400); // エラー表示が (誤って) 出るなら出きるのを待つ
+      ok(!docB.querySelector('#screen-home').classList.contains('hidden'), '自動再接続に失敗してもトップ画面に留まる');
+      ok(!docB.querySelector('#homeError').textContent.includes('部屋が見つかりません'), 'トップ画面に「部屋が見つかりません」の赤字が出ない (自動再接続の失敗は無言)');
+      ok(docB.querySelector('#homeError').textContent.trim() === '', 'トップ画面のエラー欄は空のまま');
       ok(domB.window.eval('localStorage.getItem("zeno-session")') === null, '存在しない部屋のセッションは破棄される');
       domB.window.close();
+    }
+
+    console.log('== 手動参加の失敗は赤字エラーが出る (正規のエラー経路) ==');
+    {
+      const domC = await JSDOM.fromURL(BASE + '/', {
+        resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(window) { window.WebSocket = TestWS; },
+      });
+      const docC = domC.window.document;
+      await waitFor(() => { try { return domC.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, 'ページCのWebSocket接続');
+      docC.querySelector('#inpName').value = '手動参加テスト';
+      docC.querySelector('#inpCode').value = 'ZZZZ';
+      docC.querySelector('#btnJoin').click();
+      await waitFor(() => docC.querySelector('#homeError').textContent.includes('部屋が見つかりません'), 'ページCでトップにエラー表示');
+      ok(docC.querySelector('#homeError').textContent.includes('部屋が見つかりません'), '手動で存在しないコードを入れたらトップ画面に「部屋が見つかりません」が出る');
+      ok(!docC.querySelector('#screen-home').classList.contains('hidden'), '手動参加に失敗してもトップ画面に留まる');
+      domC.window.close();
     }
 
     console.log('== 実DOMクリックで通しプレイ ==');
@@ -100,12 +122,25 @@ async function main() {
 
     let artChecked = false, selEffectSeen = false, spotlightArtSeen = false;
     let strayDone = false, roomErrSeenInGame = false;
+    let discardSeqSeen = new Set(), lastBadgeSeqs = new Set(), badgeInvariantOk = true, badgeChecked = false;
     const t0 = Date.now();
     let winner = null;
     while (Date.now() - t0 < 150000) {
       winner = doc.querySelector('#actionArea .resultbox .winner');
       if (winner) break;
       if (doc.querySelector('#gameError').textContent.includes('部屋が見つかりません')) roomErrSeenInGame = true;
+      // 捨て札の通し番号と「直前」バッジの不変条件を毎回チェックする
+      const wraps = [...doc.querySelectorAll('#playersBar .dwrap')];
+      if (wraps.length) {
+        const seqOf = w => Number(w.querySelector('.dseq').textContent.replace('#', ''));
+        const seqs = wraps.map(seqOf);
+        seqs.forEach(s => discardSeqSeen.add(s));
+        const sorted = [...seqs].sort((a, b) => a - b);
+        if (!sorted.every((v, i) => v === i + 1)) badgeInvariantOk = false; // 1..N で欠け・重複がない
+        const lasts = wraps.filter(w => w.classList.contains('last'));
+        if (lasts.length !== 1 || seqOf(lasts[0]) !== Math.max(...seqs) || !lasts[0].querySelector('.dlast') || lasts[0].querySelector('.dlast').textContent !== '直前') badgeInvariantOk = false;
+        else { badgeChecked = true; lastBadgeSeqs.add(seqOf(lasts[0])); }
+      }
       if (!strayDone && doc.querySelectorAll('#myHand .gcard').length >= 1) {
         // 試合中に「古い部屋への再接続」が割り込む状況を再現し、エラーが出ない/残らないことを確認する
         strayDone = true;
@@ -157,6 +192,10 @@ async function main() {
     ok(!doc.body.textContent.includes('手札にありません'), '「手札にありません」エラーが出ていない');
     ok(strayDone, '試合中の再接続割り込みチェックを実施した');
     ok(!roomErrSeenInGame && !doc.querySelector('#gameError').textContent.includes('部屋が見つかりません'), '試合開始から決着まで、ゲーム画面に「部屋が見つかりません」が出ていない');
+    console.log('== 捨て札の順番と直前バッジ ==');
+    ok(discardSeqSeen.size >= 2, `捨て札が複数枚出た状態を確認できた (番号: ${[...discardSeqSeen].sort((a, b) => a - b).join(',')})`);
+    ok(badgeChecked && badgeInvariantOk, '捨て札の通し番号が 1..N で正しく、「直前」バッジは常に最新の捨て札にちょうど1つ付いている');
+    ok(lastBadgeSeqs.size >= 2, `「直前」バッジがプレイの進行に合わせて新しいカードへ移った (移った先: ${[...lastBadgeSeqs].sort((a, b) => a - b).join(' → ')})`);
     dom.window.close();
   } finally {
     server.kill();
