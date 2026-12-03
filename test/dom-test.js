@@ -15,6 +15,9 @@
    - 左の一覧の各行に「手番 ○番目」バッジが表示位置通り (上から 1,2,3,4) に付いていること
    - 中央テーブル (#tableArea) に山札 (#deckPile・残り枚数) と転生札 (#rebirthPile) が描かれ、
      プレイヤー人数分のスロットが多角形の頂点に配置され、自分が最下点 (top が最大) であること
+   - 中央テーブルのレイアウト数値検証 (2/3/4人): アプリ側の配置計算結果 (lastTableGeom) を読み、
+     各スロット矩形が中央の山札/転生札矩形と重ならないこと、最下点スロットがテーブル下端から
+     はみ出さない (はみ出し量 0) こと、スロット同士も重ならないことを数値で確認する
    - 誰かがカードを出すと、その人のスロットに場札 (.tslot .gcard) が現れること
    - 公開処刑 (皇帝のリグ済みシナリオ) で場に公開される2枚がフリップ (.flip-inner / .flip-back) でめくれること
    - 左の捨て札表示は従来通り残っていること (上の捨て札チップ検証がそれを兼ねる)
@@ -37,6 +40,30 @@ async function waitFor(fn, label, timeout = 60000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeout) { const v = fn(); if (v) return v; await sleep(120); }
   throw new Error(`timeout: ${label}`);
+}
+
+/* 中央テーブルの配置計算結果 (app.js の lastTableGeom) を読み、重なり/はみ出しを数値で検査する */
+function readGeom(win) { try { return JSON.parse(win.eval('JSON.stringify(lastTableGeom)')); } catch { return null; } }
+function geomProblems(g) {
+  const probs = [];
+  if (!g || !Array.isArray(g.slots) || !g.center) return ['lastTableGeom が取得できない'];
+  const c = g.center;
+  const overlap = (a, b) => {
+    const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return ox > 0 && oy > 0 ? { ox, oy } : null;
+  };
+  g.slots.forEach((s, i) => {
+    const o = overlap(s, c);
+    if (o) probs.push(`スロット${i} が中央 (山札/転生札) と重なる ${o.ox.toFixed(1)}x${o.oy.toFixed(1)}px`);
+    if (s.x < -0.01 || s.y < -0.01 || s.x + s.w > g.aW + 0.01 || s.y + s.h > g.aH + 0.01)
+      probs.push(`スロット${i} がテーブル外にはみ出す (右 ${(s.x + s.w - g.aW).toFixed(1)}px / 下 ${(s.y + s.h - g.aH).toFixed(1)}px)`);
+    g.slots.forEach((t, j) => { if (j > i && overlap(s, t)) probs.push(`スロット${i} とスロット${j} が重なる`); });
+  });
+  const bottom = g.slots.reduce((a, b) => (a.cy > b.cy ? a : b));
+  const over = bottom.y + bottom.h - g.aH;
+  if (over > 0) probs.push(`最下点スロットが下端から ${over.toFixed(1)}px はみ出す`);
+  return probs;
 }
 
 async function main() {
@@ -142,6 +169,7 @@ async function main() {
     let orderSeen = null, orderStable = true;
     let turnPosBadgeOk = true, turnPosBadgeSeen = false;
     let tableSeen = false, slotsCountOk = false, selfBottomOk = false, slotCardSeen = false, pilesLabelOk = false;
+    let geom4 = null;
     const CARD_NAMES = ['少年', '兵士', '占師', '乙女', '死神', '貴族', '賢者', '精霊', '皇帝', '英雄'];
     const t0 = Date.now();
     let winner = null;
@@ -198,6 +226,7 @@ async function main() {
           }
         }
         if (doc.querySelector('#tableSlots .tslot .gcard')) slotCardSeen = true;
+        if (tslots.length === 4 && !geom4) geom4 = readGeom(dom.window);
       }
       if (!strayDone && doc.querySelectorAll('#myHand .gcard').length >= 1) {
         // 試合中に「古い部屋への再接続」が割り込む状況を再現し、エラーが出ない/残らないことを確認する
@@ -265,7 +294,43 @@ async function main() {
     ok(selfBottomOk, '自分のスロットが最下点 (top が最大) に配置されている');
     ok(slotCardSeen, '誰かがカードを出すと、その人のスロットに場札が現れる');
     ok(!!doc.querySelector('#playersBar .dwrap'), '左の捨て札表示が従来通り残っている');
+    console.log('== 中央テーブルのレイアウト数値検証 (4人) ==');
+    {
+      const probs4 = geomProblems(geom4);
+      ok(!!geom4 && geom4.slots.length === 4, '4人配置の幾何情報 (lastTableGeom) が取得できた');
+      ok(probs4.length === 0, `4人配置で各スロットと中央 (山札/転生札) の重なりゼロ・はみ出しゼロ${probs4.length ? ' (' + probs4.join(' / ') + ')' : ''}`);
+      if (geom4) {
+        const b = geom4.slots.reduce((a, bb) => (a.cy > bb.cy ? a : bb));
+        console.log(`    参考: テーブル ${geom4.aW}x${geom4.aH}px / 最下点スロットの下端はみ出し ${(b.y + b.h - geom4.aH).toFixed(1)}px (負の値 = 内側に余裕あり)`);
+      }
+    }
     dom.window.close();
+
+    console.log('== 中央テーブルのレイアウト数値検証 (2人/3人) ==');
+    for (const nP of [2, 3]) {
+      const domL = await JSDOM.fromURL(BASE + '/', {
+        resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(window) { window.WebSocket = TestWS; },
+      });
+      const docL = domL.window.document;
+      await waitFor(() => { try { return domL.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, `配置${nP}人ページのWebSocket接続`);
+      docL.querySelector('#inpName').value = `配置${nP}人`;
+      docL.querySelector('#btnCreate').click();
+      await waitFor(() => !docL.querySelector('#screen-lobby').classList.contains('hidden'), `配置${nP}人ページのロビー表示`);
+      for (let i = 0; i < nP - 1; i++) docL.querySelector('#btnAddCpu').click();
+      await waitFor(() => docL.querySelectorAll('#lobbyPlayers .seat').length === nP, `配置${nP}人で席がそろう`);
+      docL.querySelector('#btnStart').click();
+      await waitFor(() => docL.querySelectorAll('#tableSlots .tslot').length === nP, `配置${nP}人でスロットが配置される`, 30000);
+      const gL = readGeom(domL.window);
+      const probsL = geomProblems(gL);
+      ok(!!gL && gL.slots.length === nP, `${nP}人配置の幾何情報 (lastTableGeom) が取得できた`);
+      ok(probsL.length === 0, `${nP}人配置で各スロットと中央 (山札/転生札) の重なりゼロ・はみ出しゼロ${probsL.length ? ' (' + probsL.join(' / ') + ')' : ''}`);
+      if (gL) {
+        const bL = gL.slots.reduce((a, bb) => (a.cy > bb.cy ? a : bb));
+        console.log(`    参考: ${nP}人 / テーブル ${gL.aW}x${gL.aH}px / 最下点スロットの下端はみ出し ${(bL.y + bL.h - gL.aH).toFixed(1)}px (負の値 = 内側に余裕あり)`);
+      }
+      domL.window.close();
+    }
 
     console.log('== 公開処刑のフリップ (皇帝のリグ済みシナリオ) ==');
     {

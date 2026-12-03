@@ -403,6 +403,42 @@ renderSecret();
    自分が常に最下点に来るよう、プレイヤー順 (サーバーが送る手番順) を自分起点に回転させる。
    役割分担: テーブルは「場の直近の様子と演出」、スポットライトは「最新のプレイの詳細テキスト」、
    左パネルの捨て札一覧は「履歴の精査用」として従来通り残す。 */
+/* テーブル幾何定数 (style.css の寸法と一致させること):
+   スロット外形 = 幅112 x 高さ140 (名前プレート約23 + カード 68x90 + メタ行約19 + 余白)。
+   中央クラスタ (山札+転生札) = 140 x 104 (54x72 の札 x2 + ラベル)。
+   PAD = テーブル端からの最小マージン、GAP = 中央クラスタとスロットの最小間隔。 */
+const TBL = { SLOT_W: 112, SLOT_H: 140, CENTER_W: 140, CENTER_H: 104, PAD: 10, GAP: 14 };
+let lastTableGeom = null; // 検証用: 直近の配置計算結果 (px, テーブル左上原点) を保持する
+
+/* ポリゴン頂点の中心座標を計算する。半径 (rx, ry) は
+   「スロットがテーブル内に PAD 以上入る上限」と「中央クラスタと重ならない下限」の
+   両方を満たすよう決め、最後に押し出し+クランプで重なり/はみ出しを潰す。 */
+function tableSlotCenters(aW, aH, n, myIdx) {
+const cx = aW / 2, cy = aH / 2;
+const shW = TBL.SLOT_W / 2, shH = TBL.SLOT_H / 2;
+const chW = TBL.CENTER_W / 2, chH = TBL.CENTER_H / 2;
+const rxMax = Math.max(0, cx - shW - TBL.PAD), ryMax = Math.max(0, cy - shH - TBL.PAD);
+const rxMin = chW + shW + TBL.GAP, ryMin = chH + shH + TBL.GAP;
+const rx = Math.min(rxMax, Math.max(rxMin, aW * 0.34));
+const ry = Math.min(ryMax, Math.max(ryMin, aH * 0.34));
+const centers = [];
+for (let seatIdx = 0; seatIdx < n; seatIdx++) {
+const k = (seatIdx - myIdx + n) % n; // 自分 (k=0) が最下点
+const ang = (90 + k * (360 / Math.max(n, 1))) * Math.PI / 180; // 2人=対向2点 / 3人=正三角形 / 4人=ひし形
+let dx = rx * Math.cos(ang), dy = ry * Math.sin(ang);
+for (let i = 0; i < 24; i++) { // 中央と矩形が重なる間は放射方向へ押し出す
+if (!(Math.abs(dx) < chW + shW + TBL.GAP && Math.abs(dy) < chH + shH + TBL.GAP)) break;
+dx *= 1.07; dy *= 1.07;
+}
+centers.push({
+seatIdx,
+x: Math.min(Math.max(cx + dx, shW + TBL.PAD), aW - shW - TBL.PAD),
+y: Math.min(Math.max(cy + dy, shH + TBL.PAD), aH - shH - TBL.PAD),
+});
+}
+return centers;
+}
+
 function renderTable() {
 const area = $('tableArea'), slots = $('tableSlots');
 if (!area || !slots) return;
@@ -415,13 +451,17 @@ const lb = $('rebirthLabel'); if (lb) lb.textContent = S.rebirthUsed? '転生札
 const dp = $('deckPile'); if (dp) dp.classList.toggle('used', S.deckCount === 0);
 const n = S.players.length;
 const myIdx = Math.max(0, S.players.findIndex(p => p.id === S.youId));
-const aW = area.clientWidth || 640, aH = area.clientHeight || 360;
-const radius = Math.min(aW * 0.40, aH * 0.35);
+const aW = area.clientWidth || 900, aH = area.clientHeight || 520;
+const centers = tableSlotCenters(aW, aH, n, myIdx);
+lastTableGeom = {
+aW, aH,
+center: { x: aW / 2 - TBL.CENTER_W / 2, y: aH / 2 - TBL.CENTER_H / 2, w: TBL.CENTER_W, h: TBL.CENTER_H },
+slots: centers.map(c => ({ playerId: S.players[c.seatIdx].id, cx: c.x, cy: c.y, x: c.x - TBL.SLOT_W / 2, y: c.y - TBL.SLOT_H / 2, w: TBL.SLOT_W, h: TBL.SLOT_H })),
+};
 slots.innerHTML = S.players.map((p, seatIdx) => {
-const k = (seatIdx - myIdx + n) % n; // 自分 (k=0) が最下点
-const ang = (90 + k * (360 / Math.max(n, 1))) * Math.PI / 180; // 2人=対向2点 / 3人=正三角形 / 4人=ひし形
-const x = (aW / 2 + radius * Math.cos(ang)) / aW * 100;
-const y = (aH / 2 + radius * Math.sin(ang)) / aH * 100;
+const ctr = centers[seatIdx];
+const x = ctr.x / aW * 100;
+const y = ctr.y / aH * 100;
 const last = p.discards && p.discards.length? p.discards[p.discards.length - 1]: null;
 const cardPart = last
 ? (fxPlan.slotFlips.has(p.id)? flipHtml(last.rank, { mini: true}): cardHtml(last.rank, { mini: true}))
