@@ -12,6 +12,12 @@
    - 捨て札が役名 (カード名) で表示され、番号はプレイヤー基準 (その人の何枚目か) で、
      各プレイヤーの最新の捨て札にそれぞれ「最新」バッジ+強調が付くこと
    - 左のプレイヤー一覧の並び (手番順) が試合中ずっと固定されていること
+   - 左の一覧の各行に「手番 ○番目」バッジが表示位置通り (上から 1,2,3,4) に付いていること
+   - 中央テーブル (#tableArea) に山札 (#deckPile・残り枚数) と転生札 (#rebirthPile) が描かれ、
+     プレイヤー人数分のスロットが多角形の頂点に配置され、自分が最下点 (top が最大) であること
+   - 誰かがカードを出すと、その人のスロットに場札 (.tslot .gcard) が現れること
+   - 公開処刑 (皇帝のリグ済みシナリオ) で場に公開される2枚がフリップ (.flip-inner / .flip-back) でめくれること
+   - 左の捨て札表示は従来通り残っていること (上の捨て札チップ検証がそれを兼ねる)
    テスト高速化のため、create メッセージにだけ fast:true を差し込む WebSocket ラッパを使う。 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -41,9 +47,17 @@ async function main() {
   server.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
   await sleep(900);
 
+  let nextRig = null; // 次の create にだけ固定デッキを差し込む (皇帝シナリオ用)
   class TestWS extends WS {
     send(data) {
-      try { const o = JSON.parse(data); if (o && o.type === 'create') { o.fast = true; data = JSON.stringify(o); } } catch {}
+      try {
+        const o = JSON.parse(data);
+        if (o && o.type === 'create') {
+          o.fast = true;
+          if (nextRig) { o.riggedDeck = nextRig.deck; o.riggedStart = nextRig.start; nextRig = null; }
+          data = JSON.stringify(o);
+        }
+      } catch {}
       super.send(data);
     }
   }
@@ -126,6 +140,8 @@ async function main() {
     let strayDone = false, roomErrSeenInGame = false;
     let perPlayerSeqOk = true, latestInvariantOk = true, latestChecked = false, latestSimultaneousMax = 0, discardNamesOk = true, discardChipsSeen = 0;
     let orderSeen = null, orderStable = true;
+    let turnPosBadgeOk = true, turnPosBadgeSeen = false;
+    let tableSeen = false, slotsCountOk = false, selfBottomOk = false, slotCardSeen = false, pilesLabelOk = false;
     const CARD_NAMES = ['少年', '兵士', '占師', '乙女', '死神', '貴族', '賢者', '精霊', '皇帝', '英雄'];
     const t0 = Date.now();
     let winner = null;
@@ -138,6 +154,13 @@ async function main() {
       if (pcardNames.length >= 2) {
         if (!orderSeen) orderSeen = pcardNames.join('|');
         else if (orderSeen !== pcardNames.join('|')) orderStable = false;
+        // 「手番 ○番目」バッジが上から順に 1,2,3... と付いていて、先頭が「(最初)」であること
+        const badges = [...doc.querySelectorAll('#playersBar .pcard')].map(pc => { const b = pc.querySelector('.tag.turnpos'); return b ? b.textContent.trim() : ''; });
+        if (badges.length === pcardNames.length) {
+          turnPosBadgeSeen = true;
+          badges.forEach((t, i) => { if (!t.startsWith(`手番 ${i + 1}番目`)) turnPosBadgeOk = false; });
+          if (!badges[0].includes('(最初)')) turnPosBadgeOk = false;
+        }
       }
       // 捨て札チップの不変条件をプレイヤーごとに毎回チェックする:
       // 主表示が役名であること / 番号がその人の中で 1,2,3... (プレイヤー基準) であること /
@@ -158,6 +181,24 @@ async function main() {
         });
       }
       if (latestNow > latestSimultaneousMax) latestSimultaneousMax = latestNow;
+      // 中央テーブルの不変条件: 山札/転生札があり、スロット数が人数と一致し、自分が最下点で、場札が出る
+      {
+        const tslots = [...doc.querySelectorAll('#tableSlots .tslot')];
+        if (doc.querySelector('#tableArea') && doc.querySelector('#deckPile') && doc.querySelector('#rebirthPile')) tableSeen = true;
+        const dcEl = doc.querySelector('#deckCount'), rbEl = doc.querySelector('#rebirthLabel');
+        if (dcEl && /^\d+$/.test(dcEl.textContent.trim()) && rbEl && rbEl.textContent.includes('転生札')) pilesLabelOk = true;
+        if (tslots.length >= 2 && tslots.length === doc.querySelectorAll('#playersBar .pcard').length) slotsCountOk = true;
+        if (tslots.length >= 2) {
+          let youId = null;
+          try { youId = dom.window.eval('S && S.youId'); } catch {}
+          const mine = tslots.find(s => s.dataset.playerId === youId);
+          if (mine) {
+            const myTop = parseFloat(mine.style.top);
+            if (tslots.every(s => parseFloat(s.style.top) <= myTop + 0.01)) selfBottomOk = true;
+          }
+        }
+        if (doc.querySelector('#tableSlots .tslot .gcard')) slotCardSeen = true;
+      }
       if (!strayDone && doc.querySelectorAll('#myHand .gcard').length >= 1) {
         // 試合中に「古い部屋への再接続」が割り込む状況を再現し、エラーが出ない/残らないことを確認する
         strayDone = true;
@@ -216,7 +257,50 @@ async function main() {
     ok(latestChecked && latestInvariantOk, '各プレイヤーの最新の捨て札にだけ「最新」バッジ+強調が付いている');
     ok(latestSimultaneousMax >= 2, `複数プレイヤーの最新捨て札が同時に強調された (同時に付いた最大: ${latestSimultaneousMax} 人分)`);
     ok(orderSeen && orderStable, `左のプレイヤー一覧の並び (手番順: ${orderSeen ? orderSeen.split('|').join(' → ') : '?'}) が試合中ずっと固定されている`);
+    ok(turnPosBadgeSeen && turnPosBadgeOk, '左の一覧の各行に「手番 ○番目」バッジが表示位置通り (上から 1,2,3,4 / 先頭は (最初)) に付いている');
+    console.log('== 中央テーブル (山札/転生札 + ポリゴン配置) ==');
+    ok(tableSeen, '中央テーブル (#tableArea) に山札 (#deckPile) と転生札 (#rebirthPile) が描かれている');
+    ok(pilesLabelOk, '山札の残り枚数と転生札のラベルが表示されている');
+    ok(slotsCountOk, 'テーブル上のスロット数がプレイヤー人数と一致する');
+    ok(selfBottomOk, '自分のスロットが最下点 (top が最大) に配置されている');
+    ok(slotCardSeen, '誰かがカードを出すと、その人のスロットに場札が現れる');
+    ok(!!doc.querySelector('#playersBar .dwrap'), '左の捨て札表示が従来通り残っている');
     dom.window.close();
+
+    console.log('== 公開処刑のフリップ (皇帝のリグ済みシナリオ) ==');
+    {
+      // 固定デッキ: 転生札=4 / 人間(席0)の初期手札=9皇帝 / CPU(席1)の初期手札=3占師 / 以降のドロー順=5,7,...
+      // 人間が先手で5を引き、皇帝を出す → CPUが7を引き、2枚 (3と7) が場に公開される場面でフリップを確認する
+      nextRig = { deck: [4, 9, 3, 5, 7, 6, 8, 1, 2, 4, 5, 6, 7, 8, 1, 2, 3, 10], start: 0 };
+      const domD = await JSDOM.fromURL(BASE + '/', {
+        resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(window) { window.WebSocket = TestWS; },
+      });
+      const docD = domD.window.document;
+      await waitFor(() => { try { return domD.window.eval('ws && ws.readyState') === 1; } catch { return false; } }, 'ページDのWebSocket接続');
+      docD.querySelector('#inpName').value = '皇帝テスト';
+      docD.querySelector('#btnCreate').click();
+      await waitFor(() => !docD.querySelector('#screen-lobby').classList.contains('hidden'), 'ページDのロビー表示');
+      docD.querySelector('#btnAddCpu').click();
+      await waitFor(() => docD.querySelectorAll('#lobbyPlayers .seat').length === 2, 'ページDで2席そろう');
+      docD.querySelector('#btnStart').click();
+      await waitFor(() => docD.querySelectorAll('#myHand .gcard').length === 2, 'ページDで手札が2枚になる');
+      const empCard = [...docD.querySelectorAll('#myHand .gcard')].find(c => c.querySelector('.num') && c.querySelector('.num').textContent.trim() === '9');
+      ok(!!empCard, 'ページDで皇帝 (9) が手札にある');
+      empCard.click(); await sleep(250);
+      const confD = docD.querySelector('#btnPlayConfirm');
+      if (confD) { confD.click(); await sleep(250); }
+      const tgtD = await waitFor(() => docD.querySelector('#actionArea [data-target]'), 'ページDで対象選択が出る', 20000);
+      tgtD.click();
+      const flipEl = await waitFor(() => docD.querySelector('#revealArea .flip-inner') || docD.querySelector('#actionArea .flip-inner'), 'ページDで公開カードのフリップが出る', 20000);
+      ok(!!flipEl, '公開処刑で公開されるカードがフリップ (.flip-inner) でめくれる');
+      ok(!!docD.querySelector('.flip-back'), 'フリップに裏面 (.flip-back) が含まれている');
+      const flipText = (docD.querySelector('#revealArea') ? docD.querySelector('#revealArea').textContent : '') + (docD.querySelector('#actionArea') ? docD.querySelector('#actionArea').textContent : '');
+      ok(flipText.includes('占師') && flipText.includes('賢者'), 'フリップで公開された2枚 (占師と賢者) が表向きに表示される');
+      const pickD = docD.querySelector('#actionArea .pickable');
+      if (pickD) { pickD.click(); await sleep(300); }
+      domD.window.close();
+    }
   } finally {
     server.kill();
   }

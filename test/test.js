@@ -16,6 +16,8 @@
    - 試合の中断投票: CPU対象外 / 拒否で否決+クールダウン / 全員同意でロビーへ / 切断者は投票対象から除外
    - 捨て札の番号がプレイヤー基準 (その人の1枚目, 2枚目, ...) で付き、全体の通し番号は廃止されていること
    - プレイヤー一覧が手番順 (最初の手番プレイヤーから席順) で固定されること
+   - 開始プレイヤーを各席 (1〜4番目) に変えた4人戦で、全視点の表示位置と turnPos が
+     実際の手番順位置と一致し、手番進行が表示順の巡回通りであること
 */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -177,6 +179,55 @@ async function main() {
       const s1 = await c.waitMsgState(s => s.phase === 'playing' && s.currentId && s.currentId !== jc.playerId, '手番が次の人へ進んだ状態', 60000);
       ok(JSON.stringify(s1.players.map(p => p.id)) === JSON.stringify(expectedOrder), '手番が進んでもプレイヤー一覧の並びは変わらない (固定)');
       stopC(); host.close(); b.close(); c.close();
+    }
+
+    console.log('== 手番順: 開始プレイヤーを各席に変えても全視点で表示位置=手番順位置 (turnPos) ==');
+    {
+      // 「自分は4番目なのに左では3番目」という報告の再発防止。
+      // 4人全員人間で start=0..3 を網羅し、全クライアント視点で次を検証する:
+      //  - players の並びが「開始プレイヤーを先頭に席順」の回転と一致する
+      //  - 各プレイヤーの turnPos (手番順の位置) が表示位置と一致し、
+      //    かつ実際の手番順位置 ((席番号 - start + 4) % 4) + 1 と一致する
+      //  - 実際の手番進行 (currentId の変化) が表示順の巡回 (脱落者はスキップ) 通りである
+      const deck = [4, 3, 8, 5, 6, 7, 2, 1, 3, 4, 5, 6, 7, 8, 2];
+      for (const start of [0, 1, 2, 3]) {
+        const clients = [new Client('P1'), new Client('P2'), new Client('P3'), new Client('P4')];
+        const code = await makeRoom(clients[0], { deck, start });
+        for (let i = 1; i < 4; i++) await joinRoom(clients[i], code);
+        await clients[0].waitState(s => s.players.length === 4, '4人そろった');
+        const seatIds = clients[0].lastState.players.map(p => p.id); // ロビー時点の席順
+        ok(clients[0].lastState.players.every(p => p.turnPos == null), `start=${start}: ロビーでは turnPos は付かない (席順表示)`);
+        const expectedOrder = seatIds.slice(start).concat(seatIds.slice(0, start));
+        const stops = clients.map(c => autoPlay(c));
+        clients[0].send({ type: 'start' });
+        for (const c of clients) {
+          const s = await c.waitMsgState(s => s.phase === 'playing', `start=${start} ${c.name}視点の初期状態`);
+          ok(JSON.stringify(s.players.map(p => p.id)) === JSON.stringify(expectedOrder), `start=${start}: ${c.name}視点の一覧が手番順通り`);
+          ok(s.players.every((p, i) => p.turnPos === i + 1), `start=${start}: ${c.name}視点の turnPos が表示位置と一致 (上から 1,2,3,4)`);
+          ok(s.players.every(p => p.turnPos === ((seatIds.indexOf(p.id) - start + 4) % 4) + 1), `start=${start}: ${c.name}視点で全員の turnPos が実際の手番順位置と一致`);
+          ok(s.currentId === expectedOrder[0], `start=${start}: ${c.name}視点で最初の手番が一覧先頭 (turnPos=1) の人`);
+        }
+        const end = await clients[0].waitState(s => s.phase === 'gameEnd', `start=${start} gameEnd`, 90000);
+        // ホストが受信した playing state 列から手番の変化列を作り、表示順の巡回通りか検証する
+        const seq = [];
+        for (const m of clients[0].msgs) {
+          if (m.type !== 'state' || m.phase !== 'playing' || !m.currentId) continue;
+          if (!seq.length || seq[seq.length - 1].cur !== m.currentId) {
+            seq.push({ cur: m.currentId, alive: new Set(m.players.filter(p => p.alive).map(p => p.id)) });
+          }
+        }
+        let progressionOk = seq.length >= 2 && seq[0].cur === expectedOrder[0];
+        for (let i = 1; i < seq.length && progressionOk; i++) {
+          let nxt = null;
+          const idx = expectedOrder.indexOf(seq[i - 1].cur);
+          for (let k = 1; k <= 4; k++) { const cand = expectedOrder[(idx + k) % 4]; if (seq[i].alive.has(cand)) { nxt = cand; break; } }
+          if (nxt !== seq[i].cur) progressionOk = false;
+        }
+        ok(progressionOk, `start=${start}: 実際の手番進行が表示順の巡回通り (${seq.length}手番を観測)`);
+        ok(end.players.every((p, i) => p.turnPos === i + 1 && p.id === expectedOrder[i]), `start=${start}: 決着時も並びと turnPos が手番順のまま`);
+        stops.forEach(f => f());
+        clients.forEach(c => c.close());
+      }
     }
 
     console.log('== 透視の秘密保持 ==');

@@ -89,7 +89,7 @@ return;
 }
 showError(m.message); return;
 }
-if (m.type === 'state') { S = m; render();}
+if (m.type === 'state') { handleState(m);}
 };
 ws.onclose = () => { $('connState').textContent = '(切断 — 再接続中…)'; setTimeout(connect, 1500);};
 }
@@ -115,7 +115,7 @@ el.textContent = (scr && scr.classList.contains('hidden'))? '': msg;
 function cardHtml(rank, opts = {}) {
 const c = CARDS[rank];
 const art = (typeof cardArtSvg === 'function')? cardArtSvg(rank): '';
-return `<div class="gcard ${opts.big? 'big': ''} ${opts.pick? 'pickable': ''} ${opts.sel? 'sel': ''} ${opts.cant? 'cant': ''}" ${opts.cardId!= null? `data-card="${opts.cardId}"`: ''} title="${esc(cname(rank))} (${esc(c.effect)}): ${esc(c.short)}">
+return `<div class="gcard ${opts.big? 'big': ''} ${opts.mini? 'mini': ''} ${opts.pick? 'pickable': ''} ${opts.sel? 'sel': ''} ${opts.cant? 'cant': ''}" ${opts.cardId!= null? `data-card="${opts.cardId}"`: ''} title="${esc(cname(rank))} (${esc(c.effect)}): ${esc(c.short)}">
 <div class="cardhead"><span class="num" style="color:var(--r${rank})">${rank}</span><span class="nm">${esc(c.name)}</span></div>
 <div class="art">${art}</div>
 </div>`;
@@ -126,6 +126,165 @@ const art = (typeof cardArtSvg === 'function')? cardArtSvg(rank): '';
 return `<span class="efficon">${art}</span>`;
 }
 function backHtml() { return '<div class="gcard back"><span class="x">?</span></div>';}
+
+/* ---------- アニメーション (座標移動ゴースト + 公開フリップ) ----------
+   パパヨー外部版と同じ FLIP風ゴースト方式: ゴーストは #fxLayer 上の使い捨て要素で、
+   実DOMのカードとは分離して管理する。再描画で実カードが作り直されてもゴーストだけが飛んで消える。
+   他人の手札の移動は必ず裏面ゴーストで表現し、中身は一切使わない (出したカードは公開情報なので表向き)。
+   サーバー側の進行タイミングには一切触れず、表示側の演出としてだけ実装する。
+   フリップ (めくる演出) の対象は「全員に公開される情報」だけ:
+   公開処刑/革命で場に公開される2枚 (reveal) と、全員に見える捨て札として場に出るカード。
+   透視・対決・交換の中身など当事者だけの秘密情報はフリップ対象にしない (従来通り秘密モーダル等)。 */
+const FX_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+let prevFxState = null;   // 直前の state の要約 (アニメーション発火判定用)
+let fxPlan = { draws: [], play: null, revealFlip: false, slotFlips: new Set() };
+let fxLockUntil = 0;      // ゴースト飛行中は手札の二重操作を受け付けない
+let fxRevealKey = '', fxRevealFlipUntil = 0; // 公開フリップの保持 (連続する状態更新で消えないように)
+const fxSlotFlipMap = new Map();             // 場札フリップの保持 (プレイヤーごと)
+const fxLocked = () => Date.now() < fxLockUntil;
+
+function snapshotFx(st) {
+if (!st || !st.players) return null;
+return {
+phase: st.phase,
+players: st.players.map(p => {
+const last = p.discards && p.discards.length? p.discards[p.discards.length - 1]: null;
+return { id: p.id, handCount: p.handCount, discCount: p.discards? p.discards.length: 0, lastRank: last? last.rank: null, lastN: last? last.n: null};
+}),
+spotBase: st.spotlight? `${st.turnNo}|${st.spotlight.playerId}|${st.spotlight.rank}`: '',
+revealKey: st.reveal? st.reveal.map(c => c.rank).join(','): '',
+yourHandIds: (st.yourHand || []).map(c => c.id),
+};
+}
+/* 前後の state を比べて、今回の描画で発火させる演出を計画する (描画前に呼ぶ) */
+function planFx(prev, next) {
+const plan = { draws: [], play: null, revealFlip: false, slotFlips: new Set() };
+if (!prev || !next || next.phase!== 'playing' && next.phase!== 'gameEnd') return plan;
+const prevById = new Map((prev.players || []).map(p => [p.id, p]));
+// 引く: 手札枚数が増えたプレイヤー (通常ドロー / 賢者の選択 / 死神・皇帝で対象が引く / 開始時の配布)
+if (next.phase === 'playing') {
+for (const p of next.players) {
+const pp = prevById.get(p.id);
+if (pp && p.handCount > pp.handCount) plan.draws.push({ playerId: p.id, count: p.handCount - pp.handCount});
+}
+}
+// 出す: スポットライトが「解決待ち」で新しく切り替わったら、そのプレイヤーのプレイ
+if (next.spotlight && next.spotlight.waiting) {
+const base = `${next.turnNo}|${next.spotlight.playerId}|${next.spotlight.rank}`;
+if (base!== prev.spotBase) {
+const playedId = prev.yourHandIds.find(id => !(next.yourHand || []).some(c => c.id === id));
+plan.play = { playerId: next.spotlight.playerId, rank: next.spotlight.rank, cardId: playedId!= null? playedId: null};
+}
+}
+// 公開フリップ: reveal (公開処刑/革命で公開される2枚) が新しく現れた/変わった。
+// サーバーは reveal 設定直後に「対象選択つき」の状態をもう1回送るため、
+// フリップ表示が一瞬で上書きされないよう、同じ reveal の間は 700ms 保持する (fxRevealFlipUntil)。
+const nextRevealKey = next.reveal && next.reveal.length? next.reveal.map(c => c.rank).join(','): '';
+if (nextRevealKey && nextRevealKey!== fxRevealKey) { fxRevealKey = nextRevealKey; fxRevealFlipUntil = Date.now() + 700; }
+if (!nextRevealKey) fxRevealKey = '';
+plan.revealFlip = !!nextRevealKey && fxRevealKey === nextRevealKey && Date.now() < fxRevealFlipUntil;
+// 場札フリップ: 自分のプレイ以外で、その人の最新の捨て札が新しく場に出た (捜査で当たって公開・死神で捨てさせられた等)。
+// こちらも連続する状態更新で消えないよう、同じ捨て札の間は 700ms 保持する。
+for (const p of next.players) {
+const pp = prevById.get(p.id);
+if (!pp) continue;
+const last = p.discards && p.discards.length? p.discards[p.discards.length - 1]: null;
+if (!last) continue;
+const dkey = `${p.discards.length}:${last.rank}:${last.n}`;
+const changed = pp.discCount!== p.discards.length || pp.lastRank!== last.rank || pp.lastN!== last.n;
+if (changed && !(plan.play && plan.play.playerId === p.id)) fxSlotFlipMap.set(p.id, { key: dkey, until: Date.now() + 700 });
+const ent = fxSlotFlipMap.get(p.id);
+if (ent && ent.key === dkey && Date.now() < ent.until && !(plan.play && plan.play.playerId === p.id)) plan.slotFlips.add(p.id);
+}
+return plan;
+}
+function handleState(m) {
+const cap = captureFxRects();
+fxPlan = planFx(prevFxState, m);
+S = m; render();
+runFx(cap, fxPlan);
+prevFxState = snapshotFx(m);
+}
+/* 再描画の直前に、移動の発生元になる実位置を記録しておく */
+function captureFxRects() {
+const hand = new Map(), slots = new Map(), pcards = new Map();
+document.querySelectorAll('#myHand .gcard[data-card]').forEach(el => hand.set(Number(el.dataset.card), el.getBoundingClientRect()));
+document.querySelectorAll('#tableSlots .tslot[data-player-id]').forEach(el => slots.set(el.dataset.playerId, el.getBoundingClientRect()));
+document.querySelectorAll('#playersBar .pcard[data-player-id]').forEach(el => pcards.set(el.dataset.playerId, el.getBoundingClientRect()));
+const deckEl = $('deckPile');
+return { hand, slots, pcards, deck: deckEl? deckEl.getBoundingClientRect(): null};
+}
+const slotRectNow = pid => { const el = document.querySelector(`#tableSlots .tslot[data-player-id="${pid}"]`); return el? el.getBoundingClientRect(): null;};
+const deckRectNow = () => { const el = $('deckPile'); return el? el.getBoundingClientRect(): null;};
+function ghostEl(html) { const t = document.createElement('div'); t.innerHTML = html; const el = t.firstElementChild; if (el) el.classList.add('ghost'); return el;}
+/* from の中心から to の中心へゴーストを実際に移動させる (パパヨー版 flyGhost と同方式) */
+function flyGhost(el, from, to, opts = {}) {
+if (FX_REDUCED || !el || !from || !to || typeof el.animate!== 'function') return;
+const layer = $('fxLayer'); if (!layer) return;
+const duration = opts.duration || 450, delay = opts.delay || 0;
+el.style.left = `${from.left}px`; el.style.top = `${from.top}px`;
+el.style.width = `${from.width}px`; el.style.height = `${from.height}px`;
+layer.appendChild(el);
+const tw = el.offsetWidth || from.width, th = el.offsetHeight || from.height;
+const dx = (to.left + to.width / 2) - (from.left + tw / 2);
+const dy = (to.top + to.height / 2) - (from.top + th / 2);
+const s = opts.endScale != null? opts.endScale: Math.max(.2, Math.min(1.3, to.width / Math.max(tw, 1)));
+try {
+const anim = el.animate([
+{ transform: 'translate(0,0) scale(1)', opacity: 1},
+{ transform: `translate(${dx}px,${dy}px) scale(${s})`, opacity: opts.endOpacity != null? opts.endOpacity: 1},
+], { duration, delay, easing: 'cubic-bezier(.22,.8,.32,1)', fill: 'forwards'});
+const done = () => el.remove();
+if (anim) { anim.onfinish = done; anim.oncancel = done;}
+setTimeout(done, delay + duration + 150); // 保険: 終了イベントが来なくても必ず消す
+fxLockUntil = Math.max(fxLockUntil, Date.now() + delay + duration);
+} catch { el.remove(); }
+}
+/* 描画後にゴーストを飛ばす */
+function runFx(cap, plan) {
+if (FX_REDUCED || !S || S.phase!== 'playing') return;
+try {
+// 引く: 中央の山札 → そのプレイヤー (自分は手札エリア、他人はテーブル上のその人のスロット) へ裏面で
+const deck = deckRectNow() || cap.deck;
+for (const dr of plan.draws) {
+if (!deck) break;
+const isMe = dr.playerId === S.youId;
+const handEl = $('myHand');
+const to = isMe? (handEl? handEl.getBoundingClientRect(): null): (slotRectNow(dr.playerId) || cap.pcards.get(dr.playerId));
+if (!to) continue;
+const cnt = Math.min(dr.count, 3);
+for (let i = 0; i < cnt; i++) {
+const g = ghostEl(backHtml()); if (!g) continue;
+g.style.width = '84px'; g.style.height = '112px';
+flyGhost(g, deck, to, { duration: 480, delay: i * 70, endOpacity: 0});
+}
+}
+// 出す: そのプレイヤーの位置 → テーブル上の本人のスロットへ表向きで飛び、着地するまで実カードを隠す
+if (plan.play) {
+const slotEl = document.querySelector(`#tableSlots .tslot[data-player-id="${plan.play.playerId}"]`);
+const real = slotEl? slotEl.querySelector('.gcard'): null;
+if (real) {
+const to = real.getBoundingClientRect();
+let from = null;
+if (plan.play.playerId === S.youId && plan.play.cardId!= null) from = cap.hand.get(plan.play.cardId);
+if (!from) from = cap.slots.get(plan.play.playerId) || cap.pcards.get(plan.play.playerId);
+if (from) {
+const g = ghostEl(cardHtml(plan.play.rank)); if (g) {
+real.style.visibility = 'hidden';
+flyGhost(g, from, to, { duration: 450});
+setTimeout(() => { real.style.visibility = '';}, 480);
+}
+}
+}
+}
+} catch { /* アニメーションの失敗でゲーム表示を止めない */ }
+}
+window.addEventListener('resize', () => { const l = $('fxLayer'); if (l) l.innerHTML = '';});
+/* 公開フリップ用のカードHTML: 裏面→表面へ3D回転でめくれる。
+   reveal (全員公開) と、場に出た捨て札スロットにだけ使う。秘密情報には使わない。 */
+function flipHtml(rank, opts = {}) {
+return `<div class="flipwrap ${opts.mini? 'mini': ''}"><div class="flip-inner"><div class="flip-face flip-front">${cardHtml(rank, opts)}</div><div class="flip-face flip-back">${backHtml()}</div></div></div>`;
+}
 
 /* ---------- 画面描画 ---------- */
 function show(id) {
@@ -186,16 +345,18 @@ else status = '進行中…';
 $('statusBar').textContent = status;
 
 // 左: プレイヤー一覧と場の情報 (並びはサーバーが送る順のまま表示する。
-// 試合中は「最初の手番の人から席順」の手番順で固定され、手番が進んでも入れ替わらない)
+// 試合中は「最初の手番の人から席順」の手番順で固定され、手番が進んでも入れ替わらない。
+// 各行にはサーバーが付けた turnPos (手番順の位置) を「手番 ○番目」バッジで表示し、
+// ロビーの席順と混同して位置がずれて見えることがないようにする)
 $('playersBar').innerHTML = S.players.map(p => `
-<div class="pcard ${S.currentId === p.id && S.phase === 'playing'? 'turn': ''} ${p.alive? '': 'dead'}">
-<span class="nm">${esc(p.name)}</span> ${p.isCpu? '<span class="tag">CPU</span>': ''} ${p.id === S.youId? '<span class="tag">あなた</span>': ''}
+<div class="pcard ${S.currentId === p.id && S.phase === 'playing'? 'turn': ''} ${p.alive? '': 'dead'}" data-player-id="${p.id}">
+<span class="nm">${esc(p.name)}</span> ${p.turnPos? `<span class="tag turnpos">手番 ${p.turnPos}番目${p.turnPos === 1? ' (最初)': ''}</span>`: ''} ${p.isCpu? '<span class="tag">CPU</span>': ''} ${p.id === S.youId? '<span class="tag">あなた</span>': ''}
 <div class="meta">${p.alive? `手札 ${p.handCount} 枚`: '脱落'}${p.guarded? ' / 守護中': ''}${p.sage? ' / 賢者の選択あり': ''}
 ${p.knownRank? `<br>手札公開中: <b>${esc(cname(p.knownRank))}</b>`: ''}
 <br>捨て札: ${p.discards.length? p.discards.map((d, i) => discardChipHtml(d, i === p.discards.length - 1)).join(''): 'なし'}</div>
 </div>`).join('');
 $('fieldInfo').innerHTML = `山札残り <b>${S.deckCount}</b> 枚 / 転生札: <b>${S.rebirthUsed? '使用済み': '未使用 (伏せ)'}</b><br>ターン <b>${S.turnNo}</b>`;
-$('revealArea').innerHTML = S.reveal? `<h3>場の公開情報 (公開処刑)</h3><div class="handrow">${S.reveal.map(c => cardHtml(c.rank)).join('')}</div>`: '';
+$('revealArea').innerHTML = S.reveal? `<h3>場の公開情報 (公開処刑)</h3><div class="handrow">${S.reveal.map(c => fxPlan.revealFlip? flipHtml(c.rank): cardHtml(c.rank)).join('')}</div>`: '';
 
 // 中央: スポットライト
 const sp = S.spotlight;
@@ -207,6 +368,7 @@ ${cardHtml(sp.rank, { big: true})}
 <div class="result">${esc(sp.text)}${sp.waiting? '<br><span style="color:var(--muted)">効果を解決中…</span>': ''}</div></div>`
 : '<div class="who">まだ誰もカードを出していないよ</div>';
 
+renderTable();
 renderAction();
 renderAbort();
 // 自分の手札 (2段階操作: クリックで選択 (強調) → もう一度クリック or 「出す」ボタンで確定)
@@ -217,6 +379,7 @@ $('myHand').innerHTML = S.yourHand.length
 : '<span class="hint">手札なし</span>';
 if (a && a.kind === 'play') {
 $('myHand').querySelectorAll('.pickable').forEach(el => el.addEventListener('click', () => {
+if (fxLocked()) return; // ゴースト飛行中は二重操作を受け付けない
 const id = Number(el.dataset.card); // dataset は文字列。サーバー側でも数値化するが、選択管理のためここでも数値で持つ
 if (selectedCardId === id) { doPlaySelected(); return;}
 selectedCardId = id;
@@ -232,6 +395,43 @@ $('logBox').innerHTML = S.log.map(l => `<div class="li">${esc(l.text)}</div>`).j
 $('logBox').scrollTop = $('logBox').scrollHeight;
 
 renderSecret();
+}
+
+/* 中央テーブル: パパヨー風ポリゴン配置。
+   真ん中に山札と転生札、各プレイヤーの場札 (= その人の最新の捨て札) を
+   人数に応じた正多角形の頂点に置く。頂点を結ぶ図形 (枠線・面) は描かない。
+   自分が常に最下点に来るよう、プレイヤー順 (サーバーが送る手番順) を自分起点に回転させる。
+   役割分担: テーブルは「場の直近の様子と演出」、スポットライトは「最新のプレイの詳細テキスト」、
+   左パネルの捨て札一覧は「履歴の精査用」として従来通り残す。 */
+function renderTable() {
+const area = $('tableArea'), slots = $('tableSlots');
+if (!area || !slots) return;
+const dc = $('deckCount'); if (dc) dc.textContent = S.deckCount;
+const rp = $('rebirthPile');
+if (rp) {
+rp.classList.toggle('used', !!S.rebirthUsed);
+const lb = $('rebirthLabel'); if (lb) lb.textContent = S.rebirthUsed? '転生札 (使用済み)': '転生札 (伏せ)';
+}
+const dp = $('deckPile'); if (dp) dp.classList.toggle('used', S.deckCount === 0);
+const n = S.players.length;
+const myIdx = Math.max(0, S.players.findIndex(p => p.id === S.youId));
+const aW = area.clientWidth || 640, aH = area.clientHeight || 360;
+const radius = Math.min(aW * 0.40, aH * 0.35);
+slots.innerHTML = S.players.map((p, seatIdx) => {
+const k = (seatIdx - myIdx + n) % n; // 自分 (k=0) が最下点
+const ang = (90 + k * (360 / Math.max(n, 1))) * Math.PI / 180; // 2人=対向2点 / 3人=正三角形 / 4人=ひし形
+const x = (aW / 2 + radius * Math.cos(ang)) / aW * 100;
+const y = (aH / 2 + radius * Math.sin(ang)) / aH * 100;
+const last = p.discards && p.discards.length? p.discards[p.discards.length - 1]: null;
+const cardPart = last
+? (fxPlan.slotFlips.has(p.id)? flipHtml(last.rank, { mini: true}): cardHtml(last.rank, { mini: true}))
+: '<div class="tslot-empty">―</div>';
+return `<div class="tslot ${S.currentId === p.id && S.phase === 'playing'? 'turn': ''} ${p.id === S.youId? 'me': ''} ${p.alive? '': 'dead'}" data-player-id="${p.id}" style="left:${x}%;top:${y}%">
+<div class="tplate" style="background:var(--r${(p.colorIdx % 10) + 1})">${esc(p.name)}${p.id === S.youId? ' (あなた)': ''}</div>
+${cardPart}
+<div class="tmeta">${p.alive? `手札 ${p.handCount} 枚`: '脱落'}${p.guarded? ' / 守護中': ''}</div>
+</div>`;
+}).join('');
 }
 
 /* 選択中のカードの確定UI (2段階操作の2段目) */
@@ -253,6 +453,7 @@ renderAction();
 });
 }
 function doPlaySelected() {
+if (fxLocked()) return; // ゴースト飛行中は二重操作を受け付けない
 if (selectedCardId == null) return;
 const id = selectedCardId;
 selectedCardId = null;
@@ -349,7 +550,7 @@ return;
 }
 if (a.kind === 'execPick') {
 el.innerHTML = `<h3>${a.byEmperor? '皇帝の公開処刑': '少年の革命'}: どっちを捨てさせる?</h3><p class="hint">${esc(playerName(a.targetId))} さんの公開された2枚から選んでね。${a.byEmperor? '英雄を選ぶと転生できず脱落するよ。': '英雄を選ぶと転生札で復活するよ。'}</p><div class="handrow">` +
-a.options.map(c => cardHtml(c.rank, { pick: true, cardId: c.id})).join('') + '</div>';
+a.options.map(c => fxPlan.revealFlip? flipHtml(c.rank, { pick: true, cardId: c.id}): cardHtml(c.rank, { pick: true, cardId: c.id})).join('') + '</div>';
 el.querySelectorAll('.pickable').forEach(x => x.addEventListener('click', () => send({ type: 'execPick', cardId: Number(x.dataset.card)})));
 return;
 }

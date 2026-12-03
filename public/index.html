@@ -62,7 +62,7 @@
   <div class="pc-grid">
     <aside class="pc-left panel">
       <h3>プレイヤー</h3>
-      <p class="hint discard-hint">プレイヤーは手番順 (最初の手番の人から順番) に並んでいるよ。捨て札は役名で表示し、小さい番号はその人の何枚目か。「最新」はその人がいちばん最近捨てたカードだよ。</p>
+      <p class="hint discard-hint">プレイヤーは手番順 (最初の手番の人から順番) に並んでいるよ。各プレイヤーの「手番 ○番目」がその人の手番順の位置だよ。最初の手番はゲーム開始時に決まるので、ロビーの席順 (入室順) と位置が違うこともあるよ。捨て札は役名で表示し、小さい番号はその人の何枚目か。「最新」はその人がいちばん最近捨てたカードだよ。</p>
       <div id="playersBar"></div>
       <h3>場の情報</h3>
       <div id="fieldInfo" class="field-info"></div>
@@ -73,6 +73,20 @@
       <div id="abortArea"></div>
       <p id="gameError" class="error"></p>
       <div id="spotlightArea" class="spotlight"></div>
+      <h3>テーブル (場のカードと山札)</h3>
+      <div id="tableArea" class="table-area">
+        <div class="table-center">
+          <div id="deckPile" class="pile">
+            <div class="gcard back pile-card"><span class="x">?</span></div>
+            <div class="pile-label">山札 <b id="deckCount">0</b> 枚</div>
+          </div>
+          <div id="rebirthPile" class="pile">
+            <div class="gcard back pile-card"><span class="x">?</span></div>
+            <div class="pile-label" id="rebirthLabel">転生札 (伏せ)</div>
+          </div>
+        </div>
+        <div id="tableSlots"></div>
+      </div>
       <div id="actionArea" class="action-area"></div>
       <h3>自分の手札</h3>
       <div id="myHand" class="handrow"></div>
@@ -101,6 +115,7 @@
   </section>
 </main>
 
+<div id="fxLayer"></div>
 <div id="overlayRoot"></div>
 <script src="card-art.js"></script>
 <script src="app.js"></script>

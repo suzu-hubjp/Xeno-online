@@ -51,6 +51,8 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .pcard.dead{opacity:.55}
 .pcard .nm{font-weight:800}
 .pcard .meta{color:var(--muted);font-size:.85rem;margin-top:3px;line-height:1.5}
+.pcard .tag{font-size:.72rem;border:1px solid var(--line);border-radius:999px;padding:1px 8px;color:var(--muted);white-space:nowrap}
+.pcard .tag.turnpos{color:var(--accent);border-color:var(--accent);font-weight:800;background:#fdf6da}
 .dwrap{display:inline-flex;align-items:center;gap:4px;margin:0 5px 3px 0;padding:1px 6px 1px 2px;border-radius:7px;border:1px solid var(--line);background:#fff;vertical-align:middle}
 .dwrap .dicon{display:inline-flex;width:24px;height:21px;border-radius:5px;overflow:hidden;flex:none;align-items:center;justify-content:center}
 .dwrap .dicon svg{width:100%;height:100%;display:block}
@@ -117,6 +119,37 @@ input{background:#fff;border:1px solid var(--line);border-radius:8px;color:var(-
 .rules-list li{margin:5px 0}
 .winner{font-size:1.3rem;font-weight:900;color:var(--accent);margin:6px 0}
 .resultbox{border:1px solid var(--accent);border-radius:12px;padding:14px;margin-bottom:12px;background:#fffdf6}
+/* 中央テーブル (パパヨー風ポリゴン配置) とアニメーション */
+.gcard.mini{width:84px;min-height:112px;padding:6px 7px;border-width:2px;border-radius:10px}
+.gcard.mini .num{font-size:1.25rem}
+.gcard.mini .nm{font-size:.78rem}
+.table-area{position:relative;height:360px;border:1px solid var(--line);border-radius:12px;background:radial-gradient(ellipse at center,#fff8e2 0%,#f7efdb 70%,#f1e7cd 100%);margin-bottom:14px;overflow:hidden}
+.table-center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:18px;z-index:1}
+.pile{text-align:center}
+.pile .pile-card{width:84px;min-height:112px;margin:0 auto}
+.pile-label{margin-top:5px;font-size:.8rem;font-weight:800;color:var(--muted)}
+.pile-label b{color:var(--text)}
+.pile.used{opacity:.4}
+#tableSlots{position:absolute;inset:0}
+.tslot{position:absolute;transform:translate(-50%,-50%);width:128px;text-align:center;z-index:2}
+.tslot .tplate{display:inline-block;color:#fff;font-weight:800;font-size:.8rem;padding:3px 10px;border-radius:999px;box-shadow:0 1px 4px rgba(90,70,20,.25);max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tslot.turn .tplate{box-shadow:0 0 0 3px var(--accent-soft),0 0 12px rgba(184,134,11,.5)}
+.tslot.dead{opacity:.5}
+.tslot .gcard.mini{margin:5px auto 0}
+.tslot-empty{width:84px;height:112px;margin:5px auto 0;border:2px dashed #d8cc9f;border-radius:10px;color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:.85rem;font-weight:700;background:rgba(255,253,246,.55)}
+.tslot .tmeta{margin-top:4px;font-size:.72rem;font-weight:700;color:var(--muted)}
+/* 公開フリップ (裏→表へめくる) */
+.flipwrap{perspective:800px;width:150px;height:200px;flex:none}
+.flipwrap.mini{width:84px;height:112px;margin:5px auto 0}
+.flip-inner{position:relative;width:100%;height:100%;transform-style:preserve-3d;animation:flipReveal .65s ease both}
+.flip-face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden}
+.flip-face .gcard{width:100%;height:100%;min-height:0}
+.flip-back{transform:rotateY(180deg)}
+@keyframes flipReveal{from{transform:rotateY(180deg)}to{transform:rotateY(0deg)}}
+/* 座標移動ゴースト */
+#fxLayer{position:fixed;inset:0;pointer-events:none;z-index:80}
+.ghost{position:fixed;margin:0;pointer-events:none;z-index:81;flex:none}
+@media (prefers-reduced-motion: reduce){.flip-inner{animation:none}}
 .overlay{position:fixed;inset:0;background:rgba(70,60,30,.45);display:flex;align-items:center;justify-content:center;z-index:50}
 .modal{background:var(--panel);border:1px solid var(--accent);border-radius:14px;padding:20px;max-width:520px;width:92%}
 .modal h2{margin-top:0}

@@ -79,20 +79,28 @@ youId: viewer? viewer.id: null,
 /* プレイヤー一覧の並び: ロビーでは席順 (入室順)。試合中・決着時は「手番順」にする。
    手番順 = ゲーム開始時の最初の手番プレイヤーを先頭に、席順に一周する並び。
    開始時に決めた順で固定し、試合中に手番が進んでも並び自体は入れ替えない。
-   colorIdx は元の席番号のまま保持する。 */
+   colorIdx は元の席番号のまま保持する。
+   あわせて試合中・決着時は各プレイヤーに turnPos (手番順の位置、1始まり) を付ける。
+   並びの基準がロビーの席順から手番順へ切り替わるため、位置を明示しないと
+   「席では4番目なのに左では3番目」という見え方になり、ずれと誤認される。
+   turnPos は並べ替えた後の位置そのものなので、表示位置と必ず一致する。 */
 players: (() => {
+const inGame = !!(g && (room.phase === 'playing' || room.phase === 'gameEnd'));
 const list = room.players.map((p, idx) => ({
 id: p.id, name: p.name, isCpu: p.isCpu, isHost: p.isHost, connected: p.connected, colorIdx: idx,
 alive: p.alive, guarded: p.guarded, sage: p.sage,
 handCount: p.hand.length,
 discards: p.discards.map((c, i) => ({ rank: c.rank, n: i + 1 })),
 knownRank: (p.alive && p.hand.length && p.hand[0].known)? p.hand[0].rank: null,
+turnPos: null,
 }));
-if (g && (room.phase === 'playing' || room.phase === 'gameEnd') && list.length > 1) {
+let ordered = list;
+if (inGame && list.length > 1) {
 const start = (((g.start != null? g.start: g.current) % list.length) + list.length) % list.length;
-if (start > 0) return list.slice(start).concat(list.slice(0, start));
+if (start > 0) ordered = list.slice(start).concat(list.slice(0, start));
 }
-return list;
+if (inGame) ordered.forEach((p, i) => { p.turnPos = i + 1; });
+return ordered;
 })(),
 log: room.log, history: room.history,
 spotlight: room.spotlight,
