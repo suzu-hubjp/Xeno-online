@@ -20,6 +20,7 @@ const $ = id => document.getElementById(id);
 
 let ws = null, S = null, myId = null, session = null;
 let selectedCardId = null, secretShownFor = null;
+let reconnectAttempt = null; // このソケットで試行した再接続の {code, token} (失敗時の切り分け用)
 
 try { session = JSON.parse(localStorage.getItem('zeno-session') || 'null');} catch { session = null;}
 
@@ -28,6 +29,7 @@ const proto = location.protocol === 'https:'? 'wss': 'ws';
 ws = new WebSocket(`${proto}://${location.host}`);
 ws.onopen = () => {
 if (session && session.code && session.token) {
+reconnectAttempt = { code: session.code, token: session.token};
 ws.send(JSON.stringify({ type: 'reconnect', code: session.code, token: session.token}));
 }
 };
@@ -37,6 +39,8 @@ if (m.type === 'joined') {
 myId = m.playerId;
 session = { code: m.code, token: m.token};
 localStorage.setItem('zeno-session', JSON.stringify(session));
+reconnectAttempt = null;
+clearErrors(); // 入室できたら過去のエラー表示は消す
 return;
 }
 if (m.type === 'roomDissolved') {
@@ -51,9 +55,22 @@ showError(m.message || 'ホストが部屋を解散しました');
 return;
 }
 if (m.type === 'error') {
-// 解散済みなど、もう存在しない部屋への再接続はセッションを破棄してトップに留まる
-if (session && (m.message.includes('部屋が見つかりません') || m.message.includes('再接続できませんでした'))) {
+if (m.reqType === 'reconnect') {
+/* 再接続の失敗は「いま入っている部屋」と無関係な場合がある (解散済みの古いセッション、
+   サーバー再起動前のセッション、別タブが上書きしたセッション等)。
+   試行したのが今の部屋/今のセッションと違うものなら、表示もセッション破棄もしない。
+   (以前はここで無条件に表示していたため、試合中ずっと「部屋が見つかりませんでした」が残った) */
+const attempted = reconnectAttempt; reconnectAttempt = null;
+const aboutOtherRoom = attempted && S && attempted.code!== S.code;
+const aboutStaleSession = attempted && session && (attempted.code!== session.code || attempted.token!== session.token);
+if (aboutOtherRoom || aboutStaleSession) return;
+// 自分の部屋が本当に無い (解散・サーバー再起動など): セッションを破棄してトップで知らせる
 session = null; localStorage.removeItem('zeno-session');
+S = null; myId = null; selectedCardId = null;
+$('roomInfo').classList.add('hidden');
+show('screen-home');
+showError(m.message);
+return;
 }
 showError(m.message); return;
 }
@@ -62,6 +79,11 @@ if (m.type === 'state') { S = m; render();}
 ws.onclose = () => { $('connState').textContent = '(切断 — 再接続中…)'; setTimeout(connect, 1500);};
 }
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));}
+function clearErrors() {
+for (const id of ['homeError', 'lobbyError', 'gameError']) {
+const el = $(id); if (el) el.textContent = '';
+}
+}
 function showError(msg) {
 // 表示中の画面のエラー欄に出す (ゲーム画面でも見えるように gameError を含む)
 for (const id of ['homeError', 'lobbyError', 'gameError']) {
@@ -96,6 +118,7 @@ for (const s of ['screen-home', 'screen-lobby', 'screen-game']) $(s).classList.t
 }
 function render() {
 if (!S) return;
+clearErrors(); // 正常な状態が届いたら、一時的なエラー表示は消す (残り続けないように)
 $('roomInfo').classList.remove('hidden');
 $('roomCode').textContent = S.code;
 $('connState').textContent = '';
@@ -336,7 +359,7 @@ $('cardList').innerHTML = RANKS.map(r => `<div class="crow">${artIcon(r)}<span><
 (function renderEffectList() {
 const box = $('effectList');
 if (!box) return;
-box.innerHTML = RANKS.map(r => `<div class="effrow">${artIcon(r)}<div class="effrow-body"><div class="effrow-title"><b>${r} ${esc(CARDS[r].name)}</b> <span class="effmini" style="background:var(--r${r})">${esc(CARDS[r].effect)}</span></div><div class="effrow-short">${esc(CARDS[r].short)}</div></div></div>`).join('');
+box.innerHTML = RANKS.map(r => `<div class="effrow">${artIcon(r)}<div class="effrow-body"><div class="effrow-title"><b>${r} ${esc(CARDS[r].name)}</b> <span class="effmini" style="background:var(--r${r})">${esc(CARDS[r].effect)}</span></div><div class="effrow-short">${esc(CARDS[r].short)}</div><div class="effrow-desc">${esc(CARDS[r].desc)}</div></div></div>`).join('');
 const btn = $('btnEffectToggle');
 if (btn) btn.addEventListener('click', () => {
 const hide = box.classList.toggle('hidden');

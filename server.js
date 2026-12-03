@@ -811,7 +811,7 @@ myRoom.players.forEach(p => { p.alive = true; p.hand = []; p.discards = []; p.gu
 broadcast(myRoom); break;
 }
 }
-} catch (e) { ws.send(JSON.stringify({ type: 'error', message: e.message}));}
+} catch (e) { ws.send(JSON.stringify({ type: 'error', message: e.message, reqType: (m && m.type) || null}));}
 });
 ws.on('close', () => {
 if (me) { me.connected = false; me.ws = null; if (myRoom &&!myRoom.dissolved) { onPlayerDisconnected(myRoom, me); broadcast(myRoom);}}
